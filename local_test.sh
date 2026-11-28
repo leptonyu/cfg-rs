@@ -7,6 +7,13 @@ cargo build --verbose
 
 cargo clippy --all-targets --features full -- -D warnings
 
+# Architectural lints; CI enforces this, so skip only when the tool is missing.
+if command -v deslop-please >/dev/null 2>&1; then
+  deslop-please --features full
+else
+  echo "deslop-please not installed; run 'cargo install deslop-please --version =0.1.6' to mirror CI" >&2
+fi
+
 cargo test --verbose --workspace
 cargo test --verbose --workspace --features full
 cargo test --verbose --workspace --lib ## Default feature (std)
@@ -21,6 +28,10 @@ cargo check --features no_std,toml
 cargo check --features no_std,json
 cargo check --features no_std,log
 cargo check --features no_std,toml,json,log
+# Clippy must stay clean when the parser features are off too.
+cargo clippy --features no_std -- -D warnings
+cargo clippy --features no_std,toml,json,log -- -D warnings
+cargo clippy --no-default-features -- -D warnings
 # The classic `default-features = false` idiom must also select no_std.
 cargo check --no-default-features --features toml
 # Unit tests exercise the no_std code paths (per-call caches, BTreeMap, spin).

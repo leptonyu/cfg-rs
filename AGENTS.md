@@ -36,11 +36,20 @@ space.
 
 ```bash
 cargo build --features full
-cargo test --workspace --all-features
-cargo clippy --all-targets --all-features -- -D warnings
+cargo test --workspace --features full
+cargo clippy --all-targets --features full -- -D warnings
 cargo fmt --all
+deslop-please --features full
 bash local_test.sh
 ```
+
+`--all-features` is intentionally invalid: it enables `no_std` together with
+the `std`-only features. Use `--features full` instead.
+
+`deslop-please` enforces module structure (cycles, tangles, field leaks, shallow
+modules, long files). Findings must be fixed from first principles, not muted;
+the tool needs `rustup component add rust-analyzer` and
+`cargo install deslop-please --version =0.1.6`.
 
 `local_test.sh` mirrors `.github/workflows/rust.yaml`: the feature matrix
 (`no-default-features` plus each parser feature), the test suites and the
@@ -71,5 +80,6 @@ Windows, so changes must keep `rust-version` honest.
 - Public items need doc comments and at least one usage example; see
   `CONTRIBUTING.md`.
 - Behavior changes must be reflected in `README.md`.
-- Keep the tree clean for `cargo clippy --all-targets --all-features -- -D warnings`
-  and `cargo fmt --all -- --check`.
+- Keep the tree clean for `cargo clippy --all-targets --features full -- -D warnings`,
+  `deslop-please --features full` and
+  `cargo fmt --all -- --check`.

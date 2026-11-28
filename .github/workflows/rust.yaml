@@ -68,6 +68,23 @@ jobs:
           #run: |
           #cargo bench --all-features
 
+  deslop:
+    name: deslop-please
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: stable
+          override: true
+      - name: Install rust-analyzer
+        run: rustup component add rust-analyzer
+      - name: Install deslop-please
+        run: cargo install deslop-please --version =0.1.6 --locked
+      - name: Run deslop-please
+        run: deslop-please --features full
+
   no_std:
     name: no_std (alloc-only)
     runs-on: ubuntu-latest
@@ -84,6 +101,13 @@ jobs:
           toolchain: ${{ matrix.rust }}
           override: true
           target: thumbv7em-none-eabihf
+      - name: Install clippy
+        run: rustup component add clippy
+      - name: Run clippy (no_std)
+        run: |
+          cargo clippy --features no_std -- -D warnings
+          cargo clippy --features no_std,toml,json,log -- -D warnings
+          cargo clippy --no-default-features -- -D warnings
       - name: Check no_std
         run: |
           cargo check --features no_std

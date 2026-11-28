@@ -16,11 +16,17 @@ cargo fmt --all
 cargo clippy --all-targets --features full -- -D warnings
 cargo test --workspace --features full
 cargo test --lib --features no_std,toml,json
+deslop-please --features full
 bash local_test.sh
 ```
 
 `--all-features` is intentionally invalid: it enables `no_std` together with the
 `std`-only features. Use `--features full` instead.
+
+`deslop-please` checks module structure; install it with
+`rustup component add rust-analyzer` and
+`cargo install deslop-please --version =0.1.6`. Findings must be fixed at the
+source, not muted.
 
 If your change touches docs examples, ensure doctests still pass via
 `cargo test`.
