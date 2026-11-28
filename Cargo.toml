@@ -40,7 +40,7 @@ no_std = []
 
 [dependencies]
 cfg-derive = { path = './cfg-derive', version = '=1.2.0' }
-spin = { version = "0.9.9", default-features = false, features = ["spin_mutex"] }
+spin = { version = "0.12.0", default-features = false, features = ["spin_mutex"] }
 serde_json = { version = "1.0.151", optional = true, default-features = false, features = ["alloc"] }
 log = { version = "0.4.34", optional = true, default-features = false }
 rand = { version = "0.10.3", optional = true }
