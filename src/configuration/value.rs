@@ -711,6 +711,7 @@ pub mod log {
     });
 }
 
+// Deprecated: the `coarsetime` feature is kept for 1.x and removed in 2.0.
 #[cfg(feature = "coarsetime")]
 #[doc(hidden)]
 pub mod time {
