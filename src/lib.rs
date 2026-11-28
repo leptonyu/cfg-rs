@@ -197,7 +197,12 @@ pub use configuration::value::log as _;
 #[allow(unused_imports)]
 #[cfg(feature = "coarsetime")]
 pub use configuration::value::time as _;
-pub use configuration::value::{ByteSize, ConfigValue, FromStrHolder, FromStringValue, FromValue};
+pub use configuration::value::{ByteSize, ConfigFromStr, ConfigValue, FromStringValue, FromValue};
+
+/// Deprecated alias for [`ConfigFromStr`].
+#[deprecated(since = "1.2.0", note = "renamed to `ConfigFromStr`")]
+pub type FromStrHolder<V> = ConfigFromStr<V>;
+
 pub use configuration::{
     ConfigContext, Configuration, ConfigurationBuilder, FromConfig, FromConfigWithPrefix,
 };

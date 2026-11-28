@@ -46,11 +46,11 @@
 //! ```
 //!
 //! The crate provides implementations for `Option<T>`, `Vec<T>`,
-//! `Result<T, ConfigError>`, `HashMap`/`BTreeMap`, [`FromStrHolder`] and
+//! `Result<T, ConfigError>`, `HashMap`/`BTreeMap`, [`ConfigFromStr`] and
 //! [`ByteSize`]. [`RefValue`](crate::RefValue) is intentionally not supported: it is a shared
 //! refreshable handle, so unwrapping it would silently break refresh
 //! semantics.
-use crate::{ByteSize, ConfigError, FromConfig, FromStrHolder};
+use crate::{ByteSize, ConfigError, ConfigFromStr, FromConfig};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -155,7 +155,7 @@ where
     }
 }
 
-impl<V, E> ConfigUnwrap for FromStrHolder<V>
+impl<V, E> ConfigUnwrap for ConfigFromStr<V>
 where
     V: FromStr<Err = E> + 'static,
     E: core::error::Error + 'static,
@@ -241,9 +241,9 @@ mod tests {
     }
 
     #[test]
-    fn from_str_holder_unwraps_parsed_value() {
+    fn config_from_str_unwraps_parsed_value() {
         let addr: SocketAddr = "127.0.0.1:80".parse().unwrap();
-        let value: SocketAddr = FromStrHolder(addr).into_inner();
+        let value: SocketAddr = ConfigFromStr(addr).into_inner();
         assert_eq!(value, addr);
     }
 

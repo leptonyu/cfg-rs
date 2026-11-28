@@ -307,7 +307,7 @@ struct WrappedCfg {
     opt_port: Option<u16>,
     #[config(as_type = "Vec<Port>")]
     ports: Vec<u16>,
-    #[config(as_type = "FromStrHolder<std::net::SocketAddr>")]
+    #[config(as_type = "ConfigFromStr<std::net::SocketAddr>")]
     listen: std::net::SocketAddr,
     #[config(as_type = "HashMap<String, Port>")]
     limits: HashMap<String, u16>,

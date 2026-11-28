@@ -562,7 +562,7 @@ documentation states that config structs use `BTreeMap` for map fields. A
 - `core::net::{Ipv4Addr, Ipv6Addr, IpAddr, SocketAddrV4, SocketAddrV6, SocketAddr}`
   stay in both modes (`core::net` exists since Rust 1.77).
 - `PathBuf` and `OsString` become `#[cfg(cfg_rs_std)]`.
-- `FromStrHolder` uses `core::str::FromStr` + `core::error::Error` in both modes.
+- `ConfigFromStr` uses `core::str::FromStr` + `core::error::Error` in both modes.
 
 ### 4.7 Source and builder gating
 

@@ -45,8 +45,8 @@ struct AppCfg {
     #[config(as_type = "Vec<Port>")]
     extra_ports: Vec<u16>,
 
-    /// `FromStrHolder<V>` is a ready-made wrapper for any `FromStr` type.
-    #[config(as_type = "FromStrHolder<std::net::SocketAddr>")]
+    /// `ConfigFromStr<V>` parses any `FromStr` type and unwraps it back to `V`.
+    #[config(as_type = "ConfigFromStr<std::net::SocketAddr>")]
     listen: std::net::SocketAddr,
 }
 

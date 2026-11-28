@@ -380,16 +380,36 @@ impl_str_value!(
 #[cfg(cfg_rs_std)]
 impl_str_value!(PathBuf, OsString);
 
-/// Wrapper for all FromStr type.
+/// Parses any [`FromStr`] type from its configuration string.
+///
+/// A foreign type such as `SocketAddr` cannot implement [`FromStringValue`]
+/// outside this crate, and a blanket `impl<V: FromStr> FromStringValue for V`
+/// would overlap the concrete implementations above. This newtype gives such
+/// types a local parser, so `#[config(as_type = "ConfigFromStr<T>")]` can parse
+/// a `T` and then unwrap it back into the field.
+///
+/// ```rust
+/// use cfg_rs::*;
+/// use std::net::SocketAddr;
+///
+/// #[derive(Debug, FromConfig)]
+/// struct App {
+///     #[config(as_type = "ConfigFromStr<SocketAddr>")]
+///     listen: SocketAddr,
+/// }
+///
+/// let app: App = from_static_map!(App, { "listen" => "127.0.0.1:8080" });
+/// assert_eq!(app.listen, "127.0.0.1:8080".parse::<SocketAddr>().unwrap());
+/// ```
 #[allow(missing_debug_implementations)]
-pub struct FromStrHolder<V>(pub V);
+pub struct ConfigFromStr<V>(pub V);
 
 impl<V: FromStr<Err = E> + 'static, E: core::error::Error + 'static> FromStringValue
-    for FromStrHolder<V>
+    for ConfigFromStr<V>
 {
     #[inline]
     fn from_str_value(_: &mut ConfigContext<'_>, value: &str) -> Result<Self, ConfigError> {
-        Ok(FromStrHolder(
+        Ok(ConfigFromStr(
             V::from_str(value).map_err(ConfigError::from_cause)?,
         ))
     }
@@ -1004,17 +1024,17 @@ mod test {
     }
 
     #[test]
-    fn from_str_holder_from_string_value() {
-        type Holder = FromStrHolder<u32>;
+    fn config_from_str_from_string_value() {
+        type Parsed = ConfigFromStr<u32>;
 
         let mut context = TestContext::new();
         // Parses successfully
-        let r = Holder::from_str_value(&mut context.0.new_context(&mut context.1), "123");
+        let r = Parsed::from_str_value(&mut context.0.new_context(&mut context.1), "123");
         assert!(r.is_ok());
         assert_eq!(r.unwrap().0, 123u32);
 
         // Fails to parse
-        let r = Holder::from_str_value(&mut context.0.new_context(&mut context.1), "abc");
+        let r = Parsed::from_str_value(&mut context.0.new_context(&mut context.1), "abc");
         assert!(r.is_err());
         // The error must be ConfigError::ConfigCause(ParseIntError)
         match r {
@@ -1499,14 +1519,14 @@ mod extra_tests {
     }
 
     #[test]
-    fn from_str_holder_reads_from_str_values() {
+    fn config_from_str_reads_from_str_values() {
         let mut context = TestContext::new();
 
-        let holder: FromStrHolder<SocketAddr> = context.read("127.0.0.1:80").unwrap();
-        assert_eq!(holder.0, "127.0.0.1:80".parse().unwrap());
+        let parsed: ConfigFromStr<SocketAddr> = context.read("127.0.0.1:80").unwrap();
+        assert_eq!(parsed.0, "127.0.0.1:80".parse().unwrap());
 
         assert!(matches!(
-            context.read::<FromStrHolder<u32>>("abc"),
+            context.read::<ConfigFromStr<u32>>("abc"),
             Err(ConfigError::ConfigCause(_))
         ));
     }

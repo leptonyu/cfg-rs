@@ -522,7 +522,7 @@ useful for optional validation.
 Ready-made wrapper for `FromStr` types:
 
 ```rust
-impl<V, E> ConfigUnwrap for FromStrHolder<V>
+impl<V, E> ConfigUnwrap for ConfigFromStr<V>
 where
     V: FromStr<Err = E> + 'static,
     E: std::error::Error + 'static,
@@ -535,7 +535,7 @@ where
 This gives users a zero-boilerplate path for existing `FromStr` types:
 
 ```rust
-#[config(as_type = "FromStrHolder<SocketAddr>")]
+#[config(as_type = "ConfigFromStr<SocketAddr>")]
 listen: SocketAddr,
 ```
 
@@ -715,7 +715,7 @@ Documentation requirements:
 3. `Option<Trimmed>` on `Option<String>`: absent -> `None`; present valid;
    present invalid -> wrapper error (not `None`).
 4. `Vec<Port>` and `HashMap<String, Port>` on `Vec<u16>`/`HashMap<String, u16>`.
-5. `FromStrHolder<SocketAddr>` on a `SocketAddr` field.
+5. `ConfigFromStr<SocketAddr>` on a `SocketAddr` field.
 6. Generic wrapper with another wrapper inside (`Outer<Inner>`) using a manual
    `ConfigUnwrap` impl.
 7. `crate = "..."` override combined with `as_type`.
@@ -764,7 +764,7 @@ feature gates.
 
 | File | Change |
 | --- | --- |
-| `src/unwrap.rs` (new) | `ConfigUnwrap` trait, blanket impls, `FromStrHolder` impl, unit tests |
+| `src/unwrap.rs` (new) | `ConfigUnwrap` trait, blanket impls, `ConfigFromStr` impl, unit tests |
 | `src/lib.rs` | `mod unwrap; pub use unwrap::ConfigUnwrap;` |
 | `cfg-derive/src/lib.rs` | `FieldInfo.as_type: Option<Type>`; parse `as_type` from `LitStr` with `syn::parse_str`; emit the parse/unwrap block; update allowed-attribute messages |
 | `src/test.rs` | Runtime tests for M1 |

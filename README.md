@@ -152,6 +152,24 @@ single-field struct; implement `FromConfig` by hand when the wrapper needs
 custom checks. `Option<Wrapper>`, `Vec<Wrapper>`,
 `Result<Wrapper, ConfigError>` and maps compose automatically.
 
+Types that already implement `FromStr` need no custom wrapper: annotate the
+field with `ConfigFromStr<T>` and the value is parsed with `T::from_str`
+before it is stored:
+
+```rust
+use cfg_rs::*;
+use std::net::SocketAddr;
+
+#[derive(Debug, FromConfig)]
+struct Listen {
+    #[config(as_type = "ConfigFromStr<SocketAddr>")]
+    addr: SocketAddr,
+}
+
+let cfg: Listen = from_static_map!(Listen, { "addr" => "127.0.0.1:8080" });
+assert_eq!(cfg.addr, "127.0.0.1:8080".parse::<SocketAddr>().unwrap());
+```
+
 ## Loading configuration
 
 For the common environment + file stack, use the predefined configuration:
