@@ -11,9 +11,12 @@ pub(crate) trait TestConfigExt: ConfigSource + Sized + 'static {
 impl<C: ConfigSource + 'static> TestConfigExt for C {}
 
 type R<V> = Result<V, ConfigError>;
+#[cfg(cfg_rs_std)]
 use std::collections::{BTreeMap, HashMap};
+#[cfg(cfg_rs_std)]
 use std::path::PathBuf;
 
+#[cfg(cfg_rs_std)]
 #[derive(Debug, FromConfig)]
 #[config(crate = "crate")]
 struct ConfigSuit {
@@ -45,6 +48,7 @@ struct IntSuit {
     v3: u32,
 }
 
+#[cfg(cfg_rs_std)]
 #[allow(dead_code)]
 pub(crate) fn source_test_suit(src: impl ConfigSource + 'static) -> Result<(), ConfigError> {
     let config = src.new_config();
@@ -70,6 +74,7 @@ pub(crate) fn source_test_suit(src: impl ConfigSource + 'static) -> Result<(), C
     Ok(())
 }
 
+#[cfg(cfg_rs_std)]
 #[test]
 fn in_memory_test() {
     source_test_suit(
@@ -90,6 +95,7 @@ fn in_memory_test() {
     .unwrap();
 }
 
+#[cfg(cfg_rs_std)]
 #[allow(dead_code)]
 #[derive(Debug, FromConfig)]
 #[config(crate = "crate", prefix = "validate")]
@@ -123,6 +129,7 @@ fn check_threads(v: &usize) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(cfg_rs_std)]
 #[test]
 fn validate_annotations_happy_path() {
     let config = HashSource::new("validate")
@@ -144,6 +151,7 @@ fn validate_annotations_happy_path() {
     assert_eq!(cfg.threads, 2);
 }
 
+#[cfg(cfg_rs_std)]
 #[test]
 fn validate_annotations_custom_error() {
     let config = HashSource::new("validate")
@@ -185,6 +193,7 @@ fn validate_annotations_regex_email_error() {
     }
 }
 
+#[cfg(cfg_rs_std)]
 #[test]
 fn validate_annotations_not_empty_error() {
     let config = HashSource::new("validate")
@@ -215,11 +224,8 @@ struct MultiRuleValidation {
 
 #[test]
 fn test_validate_multiple_rules_in_one_attribute() {
-    let mut map = HashMap::new();
-    map.insert("name", "");
-
-    let err =
-        from_map::<MultiRuleValidation, _, _, _>(map, "").expect_err("expected validation failure");
+    let err = from_map::<MultiRuleValidation, _, _, _>([("name", "")], "")
+        .expect_err("expected validation failure");
     match err {
         ConfigError::ConfigParseError(field, message) => {
             assert_eq!(field, "name");
@@ -277,6 +283,7 @@ impl FromConfig for Port {
     }
 }
 
+#[cfg(cfg_rs_std)]
 impl ConfigUnwrap for Port {
     type Inner = u16;
 
@@ -285,6 +292,7 @@ impl ConfigUnwrap for Port {
     }
 }
 
+#[cfg(cfg_rs_std)]
 #[derive(Debug, PartialEq, Eq, FromConfig)]
 #[config(crate = "crate", prefix = "wrap")]
 struct WrappedCfg {
@@ -307,6 +315,7 @@ struct WrappedCfg {
     limits_sorted: BTreeMap<String, u16>,
 }
 
+#[cfg(cfg_rs_std)]
 #[test]
 fn wrapper_unwrap_happy_path() {
     let config = HashSource::new("wrap")
@@ -330,6 +339,7 @@ fn wrapper_unwrap_happy_path() {
     assert_eq!(cfg.limits_sorted.get("b"), Some(&20));
 }
 
+#[cfg(cfg_rs_std)]
 #[test]
 fn wrapper_unwrap_defaults_and_optional() {
     let config = HashSource::new("wrap")
@@ -345,6 +355,7 @@ fn wrapper_unwrap_defaults_and_optional() {
     assert!(cfg.limits.is_empty());
 }
 
+#[cfg(cfg_rs_std)]
 #[test]
 fn wrapper_unwrap_from_static_map() {
     let cfg: WrappedCfg = from_static_map!(WrappedCfg, {
@@ -357,6 +368,7 @@ fn wrapper_unwrap_from_static_map() {
     assert_eq!(cfg.ports, vec![1]);
 }
 
+#[cfg(cfg_rs_std)]
 #[test]
 fn wrapper_unwrap_rejects_invalid_values() {
     let base = || HashSource::new("wrap");
@@ -417,6 +429,7 @@ fn wrapper_unwrap_rejects_invalid_values() {
     }
 }
 
+#[cfg(cfg_rs_std)]
 #[test]
 fn wrapper_validation_runs_on_inner_value() {
     let config = HashSource::new("wrap")

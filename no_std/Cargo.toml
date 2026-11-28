@@ -1,0 +1,13 @@
+[package]
+name = "cfg-rs-no-std-smoke"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Default features stay enabled on purpose: `no_std` wins over `std`, which is
+# the switch this crate exists to prove.
+[dependencies]
+cfg-rs = { path = "..", features = ["no_std", "toml"] }
+
+# Standalone: the fixture is built with `--manifest-path`, never as a member.
+[workspace]

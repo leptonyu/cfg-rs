@@ -1,5 +1,9 @@
 //! Json config source.
 
+use alloc::string::ToString;
+use alloc::vec;
+use alloc::vec::Vec;
+
 use super::{ConfigSourceAdaptor, ConfigSourceBuilder, ConfigSourceParser};
 use crate::ConfigError;
 use serde_json::Value;
@@ -36,8 +40,11 @@ impl ConfigSourceParser for Json {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod test {
-    use crate::{inline_source, test::source_test_suit, ConfigError};
+    #[cfg(cfg_rs_std)]
+    use crate::{inline_source, test::source_test_suit};
+    use crate::ConfigError;
 
+    #[cfg(cfg_rs_std)]
     #[test]
     #[allow(unused_qualifications)]
     fn inline_test() -> Result<(), ConfigError> {

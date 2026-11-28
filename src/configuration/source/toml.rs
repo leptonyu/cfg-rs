@@ -1,5 +1,9 @@
 //! Toml config source.
 
+use alloc::string::ToString;
+use alloc::vec;
+use alloc::vec::Vec;
+
 use super::{ConfigSourceAdaptor, ConfigSourceBuilder, ConfigSourceParser};
 use crate::ConfigError;
 use toml::Value;
@@ -36,8 +40,12 @@ impl ConfigSourceParser for Toml {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::{source::inline_source, test::source_test_suit};
+    #[cfg(cfg_rs_std)]
+    use crate::source::inline_source;
+    #[cfg(cfg_rs_std)]
+    use crate::test::source_test_suit;
 
+    #[cfg(cfg_rs_std)]
     #[test]
     #[allow(unused_qualifications)]
     fn inline_test() -> Result<(), ConfigError> {

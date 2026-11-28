@@ -1,13 +1,13 @@
 //! In memory source.
-use std::{
-    borrow::Borrow,
-    collections::{HashMap, HashSet},
-    vec,
-};
+use alloc::string::{String, ToString};
+use alloc::vec;
+use alloc::vec::Vec;
+use core::borrow::Borrow;
 
 use crate::{
     ConfigError, ConfigValue,
     key::{PartialKey, PartialKeyIter},
+    sys::{HashMap, HashSet},
 };
 
 /// Hash Value.

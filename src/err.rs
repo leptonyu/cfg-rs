@@ -1,7 +1,28 @@
-use std::error::Error;
-use std::fmt::Display;
+use alloc::boxed::Box;
+use alloc::string::String;
+use core::error::Error;
+use core::fmt::Display;
+
+#[cfg(cfg_rs_std)]
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+#[cfg(cfg_rs_std)]
+use std::sync::{PoisonError, TryLockError};
+
+use crate::sys::{Mutex, MutexGuard};
+
+/// Path type used by the file related [`ConfigError`] variants.
+///
+/// It is [`std::path::PathBuf`] in a `std` build and [`String`] in a `no_std`
+/// build, where file sources are unavailable. Under `std` the alias *is*
+/// `PathBuf`, so pattern matches and conversions keep working unchanged.
+#[cfg(cfg_rs_std)]
+pub type ConfigPath = PathBuf;
+/// Path type used by the file related [`ConfigError`] variants.
+///
+/// It is [`std::path::PathBuf`] in a `std` build and [`String`] in a `no_std`
+/// build, where file sources are unavailable.
+#[cfg(cfg_rs_no_std)]
+pub type ConfigPath = String;
 
 /// Configuration Error.
 #[derive(Debug)]
@@ -17,9 +38,9 @@ pub enum ConfigError {
     /// Config recursively parsed.
     ConfigRecursiveError(String),
     /// Config file not exists.
-    ConfigFileNotExists(PathBuf),
+    ConfigFileNotExists(ConfigPath),
     /// Config file not supported.
-    ConfigFileNotSupported(PathBuf),
+    ConfigFileNotSupported(ConfigPath),
     /// Ref value recursive error.
     RefValueRecursiveError,
     /// Too many instances.
@@ -42,7 +63,7 @@ impl Error for ConfigError {}
 
 impl Display for ConfigError {
     #[inline]
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             ConfigError::ConfigNotFound(key) => {
                 write!(f, "Configuration not found: {}", key)
@@ -85,6 +106,7 @@ impl Display for ConfigError {
     }
 }
 
+#[cfg(cfg_rs_std)]
 impl ConfigError {
     #[inline]
     pub(crate) fn try_lock_err<T>(v: TryLockError<T>) -> Option<Self> {
@@ -106,6 +128,7 @@ pub(crate) trait ConfigLock<'a, T> {
     fn try_lock_c(&'a self) -> Result<Option<MutexGuard<'a, T>>, ConfigError>;
 }
 
+#[cfg(cfg_rs_std)]
 impl<'a, T> ConfigLock<'a, T> for Mutex<T> {
     #[inline]
     fn lock_c(&'a self) -> Result<MutexGuard<'a, T>, ConfigError> {
@@ -123,12 +146,30 @@ impl<'a, T> ConfigLock<'a, T> for Mutex<T> {
     }
 }
 
+// A spin lock has no poisoning, so `lock_c` is infallible and `try_lock_c`
+// reports contention as `Ok(None)`; `LockPoisoned` is never constructed.
+#[cfg(cfg_rs_no_std)]
+impl<'a, T> ConfigLock<'a, T> for Mutex<T> {
+    #[inline]
+    fn lock_c(&'a self) -> Result<MutexGuard<'a, T>, ConfigError> {
+        Ok(self.lock())
+    }
+
+    #[inline]
+    fn try_lock_c(&'a self) -> Result<Option<MutexGuard<'a, T>>, ConfigError> {
+        Ok(self.try_lock())
+    }
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(cfg_rs_std)]
     use std::sync::{Arc, Mutex};
+    #[cfg(cfg_rs_std)]
     use std::thread;
+    #[cfg(cfg_rs_std)]
     use std::time::Duration;
 
     #[test]
@@ -173,6 +214,7 @@ mod tests {
         );
     }
 
+    #[cfg(cfg_rs_std)]
     #[test]
     fn display_config_file_not_exists_contains_path() {
         let p = PathBuf::from("/tmp/file.toml");
@@ -182,6 +224,7 @@ mod tests {
         assert!(s.contains("/tmp/file.toml"), "{}", s);
     }
 
+    #[cfg(cfg_rs_std)]
     #[test]
     fn display_config_file_not_supported_contains_path() {
         let p = PathBuf::from("/tmp/file.unsupported");
@@ -225,6 +268,7 @@ mod tests {
         }
     }
 
+    #[cfg(cfg_rs_std)]
     #[test]
     fn try_lock_err_variants_and_poison_detection() {
         // WouldBlock -> None
@@ -260,6 +304,7 @@ mod tests {
         }
     }
 
+    #[cfg(cfg_rs_std)]
     #[test]
     fn configlock_mutex_lock_c_and_try_lock_c_behaviour() {
         // lock_c on fresh mutex should succeed

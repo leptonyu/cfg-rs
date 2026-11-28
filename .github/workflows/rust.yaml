@@ -40,13 +40,13 @@ jobs:
           cargo build --verbose
       - name: Run clippy
         run: |
-          cargo clippy -- -D warnings
+          cargo clippy --all-targets --features full -- -D warnings
       - name: Run tests
         run: |
           cargo test --verbose --workspace
-          cargo test --verbose --workspace --all-features
-          cargo test --verbose --workspace --lib ## Default feature
-          cargo test --verbose --workspace --lib --no-default-features 
+          cargo test --verbose --workspace --features full
+          cargo test --verbose --workspace --lib ## Default feature (std)
+          cargo test --verbose --workspace --lib --no-default-features
           cargo test --verbose --workspace --lib --no-default-features --features=toml
           cargo test --verbose --workspace --lib --no-default-features --features=yaml
           cargo test --verbose --workspace --lib --no-default-features --features=rand
@@ -67,3 +67,44 @@ jobs:
           #  - name: Run benches
           #run: |
           #cargo bench --all-features
+
+  no_std:
+    name: no_std (alloc-only)
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        rust:
+          - "1.85" # MSRV
+          - stable
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: ${{ matrix.rust }}
+          override: true
+          target: thumbv7em-none-eabihf
+      - name: Check no_std
+        run: |
+          cargo check --features no_std
+          cargo check --features no_std,toml
+          cargo check --features no_std,json
+          cargo check --features no_std,log
+          cargo check --features no_std,toml,json,log
+          # The classic `default-features = false` idiom must also select no_std.
+          cargo check --no-default-features --features toml
+          # Exercise the no_std code paths (per-call caches, BTreeMap, spin).
+          cargo test --lib --features no_std,toml,json
+          # Fixture crate: a real `#![no_std]` crate using the public API and macros.
+          cargo build --manifest-path no_std/Cargo.toml
+          # Invalid combinations must fail with an actionable message.
+          if cargo check --features no_std,yaml 2>&1 | grep -q 'cannot be combined with `no_std`'; then
+            echo "no_std + yaml rejected as expected"
+          else
+            echo "expected no_std + yaml to be rejected" >&2
+            exit 1
+          fi
+      - name: Build for a target without std
+        run: |
+          cargo build --target thumbv7em-none-eabihf --features no_std,toml,json,log
+          cargo build --target thumbv7em-none-eabihf --manifest-path no_std/Cargo.toml

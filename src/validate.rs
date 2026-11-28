@@ -42,8 +42,16 @@
 //! assert_eq!(app.mode, "fast");
 //! ```
 use crate::{ByteSize, ConfigError};
-use std::collections::{BTreeMap, HashMap};
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+#[cfg(cfg_rs_std)]
+use std::collections::HashMap;
+#[cfg(cfg_rs_std)]
 use std::ffi::OsString;
+#[cfg(cfg_rs_std)]
 use std::path::PathBuf;
 
 /// Validate a string with a regex pattern.
@@ -72,7 +80,7 @@ pub fn validate_range<T: PartialOrd, F: Fn() -> String>(
 ) -> Result<(), ConfigError> {
     if let Some(min) = min {
         match value.partial_cmp(min) {
-            Some(std::cmp::Ordering::Less) => {
+            Some(core::cmp::Ordering::Less) => {
                 return Err(ConfigError::ConfigParseError(
                     field(),
                     "value must be >= min".to_string(),
@@ -89,7 +97,7 @@ pub fn validate_range<T: PartialOrd, F: Fn() -> String>(
     }
     if let Some(max) = max {
         match value.partial_cmp(max) {
-            Some(std::cmp::Ordering::Greater) => {
+            Some(core::cmp::Ordering::Greater) => {
                 return Err(ConfigError::ConfigParseError(
                     field(),
                     "value must be <= max".to_string(),
@@ -129,6 +137,7 @@ impl<T> ValidateLength for Vec<T> {
     }
 }
 
+#[cfg(cfg_rs_std)]
 impl<K, V> ValidateLength for HashMap<K, V> {
     fn validate_len(&self) -> usize {
         self.len()
@@ -141,12 +150,14 @@ impl<K, V> ValidateLength for BTreeMap<K, V> {
     }
 }
 
+#[cfg(cfg_rs_std)]
 impl ValidateLength for OsString {
     fn validate_len(&self) -> usize {
         self.to_string_lossy().chars().count()
     }
 }
 
+#[cfg(cfg_rs_std)]
 impl ValidateLength for PathBuf {
     fn validate_len(&self) -> usize {
         self.as_os_str().to_string_lossy().chars().count()
@@ -210,12 +221,14 @@ impl ValidateBytes for String {
     }
 }
 
+#[cfg(cfg_rs_std)]
 impl ValidateBytes for OsString {
     fn validate_byte_len(&self) -> usize {
         self.as_encoded_bytes().len()
     }
 }
 
+#[cfg(cfg_rs_std)]
 impl ValidateBytes for PathBuf {
     fn validate_byte_len(&self) -> usize {
         self.as_os_str().as_encoded_bytes().len()
@@ -361,6 +374,7 @@ mod tests {
         }
     }
 
+    #[cfg(cfg_rs_std)]
     #[test]
     fn validate_length_supported_types() {
         let s = "hello".to_string();
@@ -387,6 +401,7 @@ mod tests {
         assert!(validate_length(key("pb"), &pb, Some(1), None).is_ok());
     }
 
+    #[cfg(cfg_rs_std)]
     #[test]
     fn validate_not_empty_supported_types() {
         let s = "hello".to_string();
@@ -416,6 +431,7 @@ mod tests {
         assert!(validate_not_empty(key("pb"), &pb_empty).is_err());
     }
 
+    #[cfg(cfg_rs_std)]
     #[test]
     fn validate_bytes_uses_encoded_length() {
         // Two UTF-8 bytes but a single character.
@@ -506,6 +522,7 @@ mod extra_tests {
         assert!(validate_length(key("s"), &s, None, None).is_ok());
     }
 
+    #[cfg(cfg_rs_std)]
     #[test]
     fn validate_bytes_boundaries_and_unicode_encoded_length() {
         let s = "é".to_string();

@@ -1,5 +1,7 @@
 use crate::macros::cfg_log;
+use crate::sys::{Arc, Mutex};
 use crate::*;
+use alloc::string::String;
 
 /// [`RefValue`] means reference of value or refreshable value,
 /// it holds a value which can be updated when [`Configuration`] is refreshed.
@@ -93,8 +95,8 @@ mod test {
 
     use crate::configuration::HashSource;
     use crate::err::ConfigLock;
+    use crate::sys::Mutex;
     use crate::{
-        Mutex,
         source::{ConfigSource, ConfigSourceBuilder},
         *,
     };

@@ -13,11 +13,31 @@ Thanks for your interest in improving `cfg-rs`! This document explains how to co
 
 ```bash
 cargo fmt --all
-cargo clippy --all-targets --all-features
-cargo test
+cargo clippy --all-targets --features full -- -D warnings
+cargo test --workspace --features full
+cargo test --lib --features no_std,toml,json
+bash local_test.sh
 ```
 
-If your change touches docs examples, ensure doctests still pass via `cargo test`.
+`--all-features` is intentionally invalid: it enables `no_std` together with the
+`std`-only features. Use `--features full` instead.
+
+If your change touches docs examples, ensure doctests still pass via
+`cargo test`.
+
+## Build modes
+
+The crate has two build modes, selected once in `build.rs`:
+
+- `cfg_rs_std`: the default, full `std` surface.
+- `cfg_rs_no_std`: `no_std` + `alloc`; selected by the `no_std` feature or by
+  disabling `std`.
+
+New code must gate on `cfg_rs_std`, never on `feature = "std"`, and must keep
+working in both modes unless it genuinely needs the operating system. Optional
+dependencies must be declared in `alloc` mode and be usable in both modes, or be
+listed in the `compile_error!`/build-script rejection in `build.rs` and
+`src/lib.rs`.
 
 ## Pull request checklist
 

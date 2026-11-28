@@ -1,4 +1,4 @@
-use std::borrow::Borrow;
+use core::borrow::Borrow;
 
 use crate::{ConfigError, ConfigValue, Configuration, FromConfig};
 
@@ -30,13 +30,18 @@ use crate::{ConfigError, ConfigValue, Configuration, FromConfig};
 #[macro_export]
 macro_rules! from_static_map {
     ( $ty:ty, { $( $key:expr => $value:expr ),* $(,)? } ) => {{
-        use $crate::*;
-        use std::collections::HashMap;
-        let mut config: HashMap<String, String> = HashMap::new();
-        $(
-            config.insert($key.to_string(), $value.to_string());
-        )*
-        from_map::<$ty, _, _, _>(config, "").expect("from_static_map failed")
+        let __cfg_pairs: $crate::__private::Vec<(
+            $crate::__private::String,
+            $crate::__private::String,
+        )> = $crate::__private::vec![
+            $(
+                (
+                    $crate::__private::ToString::to_string($key),
+                    $crate::__private::ToString::to_string($value),
+                )
+            ),*
+        ];
+        $crate::from_map::<$ty, _, _, _>(__cfg_pairs, "").expect("from_static_map failed")
     }};
 }
 
@@ -105,6 +110,8 @@ pub fn from_map<
 /// assert_eq!(config.port, 8080);
 /// assert_eq!(config.host, "localhost");
 /// ```
+#[cfg(cfg_rs_std)]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 #[allow(unused_mut)]
 pub fn from_env<T: FromConfig>(prefix: &str) -> Result<T, ConfigError> {
     let mut builder = Configuration::builder().env(prefix);
@@ -145,6 +152,7 @@ mod tests {
         );
     }
 
+    #[cfg(cfg_rs_std)]
     #[test]
     fn test_from_env_happy_path() {
         // Use a unique prefix to avoid colliding with other env vars
@@ -204,6 +212,7 @@ mod tests {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod extra_tests {
+    #[cfg(cfg_rs_std)]
     use std::env::set_var;
 
     use super::*;
@@ -255,6 +264,7 @@ mod extra_tests {
         let _: App = from_static_map!(App, { "port" => "1" });
     }
 
+    #[cfg(cfg_rs_std)]
     #[test]
     fn from_env_reports_missing_values() {
         match from_env::<App>("CFGRSPRELUDEEMPTY") {
@@ -263,6 +273,7 @@ mod extra_tests {
         }
     }
 
+    #[cfg(cfg_rs_std)]
     #[test]
     fn from_env_reads_prefixed_variables_and_collections() {
         #[derive(Debug, FromConfig)]

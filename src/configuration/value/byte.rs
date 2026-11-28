@@ -1,5 +1,7 @@
 use crate::{ConfigContext, FromValue};
-use std::convert::TryFrom;
+use alloc::format;
+use alloc::string::{String, ToString};
+use core::convert::TryFrom;
 
 /// Byte size value in bytes. Use `u64` for platform independence.
 #[derive(Debug, Clone, Copy)]
@@ -62,7 +64,7 @@ impl ByteSize {
     }
 }
 
-impl std::ops::Deref for ByteSize {
+impl core::ops::Deref for ByteSize {
     type Target = u64;
 
     fn deref(&self) -> &Self::Target {

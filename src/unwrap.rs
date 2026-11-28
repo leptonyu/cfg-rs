@@ -51,9 +51,15 @@
 //! refreshable handle, so unwrapping it would silently break refresh
 //! semantics.
 use crate::{ByteSize, ConfigError, FromConfig, FromStrHolder};
-use std::collections::{BTreeMap, HashMap};
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::str::FromStr;
+
+#[cfg(cfg_rs_std)]
+use std::collections::HashMap;
+#[cfg(cfg_rs_std)]
 use std::hash::BuildHasher;
-use std::str::FromStr;
 
 /// Converts a configuration wrapper type into the plain value stored in a field.
 ///
@@ -121,6 +127,7 @@ impl<T: ConfigUnwrap> ConfigUnwrap for Result<T, ConfigError> {
     }
 }
 
+#[cfg(cfg_rs_std)]
 impl<T, S> ConfigUnwrap for HashMap<String, T, S>
 where
     T: ConfigUnwrap,
@@ -151,7 +158,7 @@ where
 impl<V, E> ConfigUnwrap for FromStrHolder<V>
 where
     V: FromStr<Err = E> + 'static,
-    E: std::error::Error + 'static,
+    E: core::error::Error + 'static,
 {
     type Inner = V;
 
@@ -172,7 +179,9 @@ impl ConfigUnwrap for ByteSize {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
-    use std::collections::{BTreeMap, HashMap};
+    use std::collections::BTreeMap;
+    #[cfg(cfg_rs_std)]
+    use std::collections::HashMap;
     use std::net::SocketAddr;
 
     fn size(bytes: u64) -> ByteSize {
@@ -207,6 +216,7 @@ mod tests {
         assert!(matches!(value, Err(ConfigError::LockPoisoned)));
     }
 
+    #[cfg(cfg_rs_std)]
     #[test]
     fn hash_map_unwraps_values_and_keeps_keys() {
         let mut map = HashMap::new();

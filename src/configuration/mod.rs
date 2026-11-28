@@ -1,27 +1,39 @@
-use std::{
+use alloc::borrow::ToOwned;
+use alloc::{
+    boxed::Box,
+    format,
+    string::{String, ToString},
+    vec,
+    vec::Vec,
+};
+use core::{
     any::{Any, type_name},
     borrow::Borrow,
-    cell::RefCell,
-    collections::{HashMap, HashSet},
-    env::var,
-    path::PathBuf,
-    sync::Mutex,
 };
+
+#[cfg(cfg_rs_std)]
+use core::cell::RefCell;
+#[cfg(cfg_rs_std)]
+use std::env::var;
+#[cfg(cfg_rs_std)]
+use std::path::PathBuf;
 
 use crate::{
     err::{ConfigError, ConfigLock},
     impl_cache,
     key::{CacheString, ConfigKey, PartialKeyCollector, PartialKeyIter},
     macros::{cfg_log, impl_default},
+    sys::{HashMap, HashSet, Mutex},
 };
 
+#[cfg(cfg_rs_std)]
+use self::source::cargo::Cargo;
 use self::source::{
-    ConfigSource, SourceOption,
-    cargo::Cargo,
-    environment::PrefixEnvironment,
+    ConfigSource,
     memory::{ConfigSourceBuilder, HashValue},
-    register_by_ext, register_files,
 };
+#[cfg(cfg_rs_std)]
+use self::source::{SourceOption, environment::PrefixEnvironment, register_by_ext, register_files};
 use self::value::ConfigValue;
 use cfg_derive::FromConfig;
 
@@ -346,7 +358,7 @@ impl HashSource {
     }
 
     pub(crate) fn replace_values(&mut self, mut other: HashSource) {
-        self.value = std::mem::take(&mut other.value);
+        self.value = core::mem::take(&mut other.value);
     }
 }
 
@@ -517,6 +529,8 @@ impl Configuration {
     /// let config = Configuration::parse_args().unwrap();
     /// let port: u16 = config.get("port").unwrap();
     /// ```
+    #[cfg(cfg_rs_std)]
+    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     pub fn parse_args() -> Result<Self, ConfigError> {
         Self::parse_args_from(std::env::args_os().skip(1))
     }
@@ -536,6 +550,8 @@ impl Configuration {
     /// let config = Configuration::parse_args_from(["--max-connections=8"]).unwrap();
     /// assert_eq!(config.get::<usize>("max_connections").unwrap(), 8);
     /// ```
+    #[cfg(cfg_rs_std)]
+    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     pub fn parse_args_from<I, S>(args: I) -> Result<Self, ConfigError>
     where
         I: IntoIterator<Item = S>,
@@ -581,6 +597,8 @@ impl Configuration {
     /// .unwrap();
     /// assert_eq!(config.get::<u16>("app.port").unwrap(), 8080);
     /// ```
+    #[cfg(cfg_rs_std)]
+    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     pub fn parse_args_with<P, I, S>(parser: P, args: I) -> Result<Self, ConfigError>
     where
         P: source::args::ArgsParser,
@@ -613,6 +631,8 @@ impl Configuration {
         since = "1.1.0",
         note = "use `Configuration::builder().env(prefix)` instead"
     )]
+    #[cfg(cfg_rs_std)]
+    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     pub fn register_prefix_env(self, prefix: &str) -> Result<Self, ConfigError> {
         self.add_source(PrefixEnvironment::new(prefix))
     }
@@ -629,6 +649,8 @@ impl Configuration {
         since = "1.1.0",
         note = "use `Configuration::builder().file(path)` or `.optional_file(path)` instead"
     )]
+    #[cfg(cfg_rs_std)]
+    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     pub fn register_file<P: Into<PathBuf>>(
         self,
         path: P,
@@ -695,6 +717,7 @@ impl Configuration {
         Ok(self)
     }
 
+    #[cfg(cfg_rs_std)]
     pub(crate) fn add_file(self, path: PathBuf, required: bool) -> Result<Self, ConfigError> {
         register_by_ext(self, path, required)
     }
@@ -780,6 +803,8 @@ impl Configuration {
     }
 
     /// Create predefined sources builder, see [init](struct.PredefinedConfigurationBuilder.html#method.init) for details.
+    #[cfg(cfg_rs_std)]
+    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     pub fn with_predefined_builder() -> PredefinedConfigurationBuilder {
         PredefinedConfigurationBuilder {
             memory: HashSource::new("fixed:FromProgram/CommandLineArgs"),
@@ -791,6 +816,8 @@ impl Configuration {
     }
 
     /// Create predefined configuration, see [init](struct.PredefinedConfigurationBuilder.html#method.init) for details.
+    #[cfg(cfg_rs_std)]
+    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     pub fn with_predefined() -> Result<Self, ConfigError> {
         Self::with_predefined_builder().init()
     }
@@ -837,7 +864,7 @@ impl ConfigurationBuilder {
 
     fn flush_values(mut self) -> Self {
         if self.has_values {
-            let values = std::mem::replace(&mut self.values, HashSource::new("builder"));
+            let values = core::mem::replace(&mut self.values, HashSource::new("builder"));
             self.has_values = false;
             self.config = self.config.and_then(|config| config.add_source(values));
         }
@@ -894,6 +921,8 @@ impl ConfigurationBuilder {
     ///     .build()
     ///     .unwrap();
     /// ```
+    #[cfg(cfg_rs_std)]
+    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     pub fn args(self) -> Self {
         self.args_from(std::env::args_os().skip(1))
     }
@@ -911,6 +940,8 @@ impl ConfigurationBuilder {
     ///     .unwrap();
     /// assert_eq!(config.get::<u16>("app.port").unwrap(), 8080);
     /// ```
+    #[cfg(cfg_rs_std)]
+    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     pub fn args_from<I, S>(self, args: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -953,6 +984,8 @@ impl ConfigurationBuilder {
     ///     .unwrap();
     /// assert_eq!(config.get::<u16>("app.port").unwrap(), 8080);
     /// ```
+    #[cfg(cfg_rs_std)]
+    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     pub fn args_with<P, I, S>(self, parser: P, args: I) -> Self
     where
         P: source::args::ArgsParser,
@@ -963,18 +996,24 @@ impl ConfigurationBuilder {
     }
 
     /// Register a required config file; the parser is chosen by extension.
+    #[cfg(cfg_rs_std)]
+    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     pub fn file<P: Into<PathBuf>>(self, path: P) -> Self {
         let path = path.into();
         self.apply_source(move |config| config.add_file(path, true))
     }
 
     /// Register an optional config file; a missing file is not an error.
+    #[cfg(cfg_rs_std)]
+    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     pub fn optional_file<P: Into<PathBuf>>(self, path: P) -> Self {
         let path = path.into();
         self.apply_source(move |config| config.add_file(path, false))
     }
 
     /// Register all environment variables with the given prefix.
+    #[cfg(cfg_rs_std)]
+    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     pub fn env(self, prefix: &str) -> Self {
         self.apply_source(move |config| config.add_source(PrefixEnvironment::new(prefix)))
     }
@@ -999,6 +1038,7 @@ impl ConfigurationBuilder {
 
 /// Predefined Configuration Builder. See [init](struct.PredefinedConfigurationBuilder.html#method.init) for details.
 #[allow(clippy::type_complexity, missing_debug_implementations)]
+#[cfg(cfg_rs_std)]
 pub struct PredefinedConfigurationBuilder {
     memory: HashSource,
     args: Option<source::args::ArgsSource>,
@@ -1007,6 +1047,7 @@ pub struct PredefinedConfigurationBuilder {
     init: Option<Box<dyn FnOnce(&Configuration) -> Result<(), ConfigError> + 'static>>,
 }
 
+#[cfg(cfg_rs_std)]
 impl PredefinedConfigurationBuilder {
     /// Set environment prefix, default value if `CFG`.
     /// By default, following environment variables will be loaded in to configuration.
@@ -1025,6 +1066,7 @@ impl PredefinedConfigurationBuilder {
     }
 
     /// Set config file directory.
+    #[cfg(cfg_rs_std)]
     pub fn set_dir<V: Into<PathBuf>>(self, path: V) -> Self {
         self.set("app.dir", path.into().display().to_string())
     }
@@ -1225,6 +1267,7 @@ impl PredefinedConfigurationBuilder {
     }
 }
 
+#[cfg(cfg_rs_std)]
 #[derive(Debug, FromConfig)]
 #[config(prefix = "app", crate = "crate")]
 struct AppConfig {
@@ -1260,9 +1303,20 @@ impl ManualSource {
 #[cfg(test)]
 mod test {
 
+    #[cfg(cfg_rs_std)]
     use crate::init_cargo_env;
 
     use super::*;
+
+    // Pin the auto-trait surface: the `no_std` lock backend must not change it.
+    #[test]
+    fn configuration_is_send() {
+        fn assert_send<T: Send>() {}
+        assert_send::<Configuration>();
+        assert_send::<crate::RefValue<u8>>();
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<crate::RefValue<u8>>();
+    }
 
     macro_rules! should_eq {
         ($context:ident: $val:literal as $t:ty = $x:expr  ) => {
@@ -1403,6 +1457,7 @@ mod test {
         );
     }
 
+    #[cfg(cfg_rs_std)]
     #[test]
     fn predefined_test() {
         let _config = Configuration::with_predefined().unwrap();
@@ -1464,9 +1519,12 @@ mod test {
         assert_eq!(got, "v".to_string());
     }
 
+    #[cfg(cfg_rs_std)]
     use std::sync::Arc;
+    #[cfg(cfg_rs_std)]
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    #[cfg(cfg_rs_std)]
     #[test]
     fn set_init_should_be_called() {
         let called = Arc::new(AtomicBool::new(false));
@@ -1484,6 +1542,7 @@ mod test {
         assert!(called.load(Ordering::SeqCst));
     }
 
+    #[cfg(cfg_rs_std)]
     #[test]
     fn set_init_error_propagates() {
         let builder = Configuration::with_predefined_builder().set_init(|_cfg: &Configuration| {
@@ -1497,6 +1556,7 @@ mod test {
         assert!(builder.init().is_err());
     }
 
+    #[cfg(cfg_rs_std)]
     #[test]
     fn app_config_default_and_parse() {
         // Construct a config with only the name field
@@ -1571,6 +1631,7 @@ mod builder_test {
     }
 
     #[cfg(feature = "toml")]
+    #[cfg(cfg_rs_std)]
     #[test]
     fn builder_defers_file_errors() {
         let path = "target/__cfg_rs_builder_missing.toml";
@@ -1782,6 +1843,7 @@ mod extra_tests {
     }
 
     #[cfg(feature = "toml")]
+    #[cfg(cfg_rs_std)]
     #[test]
     fn builder_keeps_the_first_error() {
         let path = "target/__cfg_rs_first_error.toml";
@@ -1816,6 +1878,7 @@ mod extra_tests {
         assert!(default.source_names().is_empty());
     }
 
+    #[cfg(cfg_rs_std)]
     #[test]
     fn builder_env_registers_prefixed_variables() {
         unsafe { std::env::set_var("CFGRSCONFBUILDER_PORT", "8080") };
@@ -1835,6 +1898,7 @@ mod extra_tests {
     }
 
     #[allow(deprecated)]
+    #[cfg(cfg_rs_std)]
     #[test]
     fn deprecated_register_source_and_prefix_env_still_work() {
         unsafe { std::env::set_var("CFGRSDEPRECATED_KEY", "v") };
@@ -1850,6 +1914,7 @@ mod extra_tests {
 
     #[cfg(feature = "toml")]
     #[allow(deprecated)]
+    #[cfg(cfg_rs_std)]
     #[test]
     fn deprecated_register_file_loads_configuration() {
         let path = "target/__cfg_rs_deprecated_register.toml";
@@ -1869,6 +1934,7 @@ mod extra_tests {
     }
 
     #[cfg(feature = "toml")]
+    #[cfg(cfg_rs_std)]
     #[test]
     fn predefined_profile_file_overrides_the_base_file() {
         let dir = "target/predefined_layering";

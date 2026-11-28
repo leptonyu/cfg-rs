@@ -1,17 +1,29 @@
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
-use std::{
+use alloc::borrow::ToOwned;
+use alloc::collections::BTreeMap;
+use alloc::string::{String, ToString};
+use alloc::vec;
+use alloc::vec::Vec;
+use core::{
     any::Any,
     cmp::Ordering,
-    collections::{BTreeMap, HashMap, HashSet},
-    ffi::OsString,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, SocketAddrV4, SocketAddrV6},
-    path::PathBuf,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
     str::FromStr,
     time::Duration,
 };
 
+#[cfg(cfg_rs_std)]
+use std::collections::HashMap;
+#[cfg(cfg_rs_std)]
+use std::ffi::OsString;
+#[cfg(cfg_rs_std)]
+use std::net::Shutdown;
+#[cfg(cfg_rs_std)]
+use std::path::PathBuf;
+
 use super::{ConfigContext, FromConfig};
 use crate::err::ConfigError;
+use crate::sys::HashSet;
 
 mod byte;
 pub use self::byte::ByteSize;
@@ -202,10 +214,11 @@ impl<V: FromConfig> FromConfig for Vec<V> {
     }
 }
 
+#[cfg(cfg_rs_std)]
 macro_rules! impl_map_hash {
     // Accept forms like `HashMap::new` or `HashMap::with_hasher(Default::default())`
     ($name:ident :: $($ctor:tt)+) => {
-        impl<V: FromConfig, S: std::hash::BuildHasher + Default> FromConfig for $name<String, V, S> {
+        impl<V: FromConfig, S: core::hash::BuildHasher + Default> FromConfig for $name<String, V, S> {
             #[inline]
             fn from_config(
                 context: &mut ConfigContext<'_>,
@@ -222,6 +235,7 @@ macro_rules! impl_map_hash {
     };
 }
 
+#[cfg(cfg_rs_std)]
 impl_map_hash!(HashMap::with_hasher(Default::default()));
 
 macro_rules! impl_map {
@@ -347,7 +361,7 @@ macro_rules! impl_str_value {
 impl FromStringValue for $x {
     #[inline]
     fn from_str_value(_: &mut ConfigContext<'_>, value: &str) -> Result<Self, ConfigError> {
-        use std::str::FromStr;
+        use core::str::FromStr;
         <$x>::from_str(value).map_err(ConfigError::from_cause)
     }
 }
@@ -360,16 +374,17 @@ impl_str_value!(
     IpAddr,
     SocketAddrV4,
     SocketAddrV6,
-    SocketAddr,
-    PathBuf,
-    OsString
+    SocketAddr
 );
+
+#[cfg(cfg_rs_std)]
+impl_str_value!(PathBuf, OsString);
 
 /// Wrapper for all FromStr type.
 #[allow(missing_debug_implementations)]
 pub struct FromStrHolder<V>(pub V);
 
-impl<V: FromStr<Err = E> + 'static, E: std::error::Error + 'static> FromStringValue
+impl<V: FromStr<Err = E> + 'static, E: core::error::Error + 'static> FromStringValue
     for FromStrHolder<V>
 {
     #[inline]
@@ -385,7 +400,7 @@ macro_rules! impl_integer {
 impl FromValue for $x {
     #[inline]
     fn from_value(context: &mut ConfigContext<'_>, value: ConfigValue<'_>) -> Result<Self, ConfigError> {
-        use std::convert::TryFrom;
+        use core::convert::TryFrom;
         match value {
             ConfigValue::StrRef(s) => Ok(s.parse::<$x>().map_err(ConfigError::from_cause)?),
             ConfigValue::Str(s) => Ok(s.parse::<$x>().map_err(ConfigError::from_cause)?),
@@ -509,6 +524,7 @@ macro_rules! impl_enum {
     }
 }
 
+#[cfg(cfg_rs_std)]
 impl_enum!(Shutdown{
     "read" => Shutdown::Read
     "write" => Shutdown::Write
@@ -554,7 +570,7 @@ pub mod time {
             context: &mut crate::ConfigContext<'_>,
             value: crate::ConfigValue<'_>,
         ) -> Result<Self, crate::ConfigError> {
-            std::time::Duration::from_value(context, value).map(|d| d.into())
+            core::time::Duration::from_value(context, value).map(|d| d.into())
         }
     }
 }
@@ -781,6 +797,7 @@ mod test {
         }
     }
 
+    #[cfg(cfg_rs_std)]
     #[test]
     fn net_test() {
         let mut context = TestContext::new();
@@ -816,6 +833,7 @@ mod test {
         assert_eq!("true", v);
     }
 
+    #[cfg(cfg_rs_std)]
     #[test]
     #[allow(unused_qualifications)]
     fn map_test() {
@@ -828,6 +846,7 @@ mod test {
         assert!(x.unwrap().is_empty());
     }
 
+    #[cfg(cfg_rs_std)]
     #[test]
     fn hash_map_with_hasher_test() {
         let mut context = TestContext::new();
@@ -1248,12 +1267,14 @@ mod test {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod extra_tests {
+    use std::time::Duration;
+
+    #[cfg(cfg_rs_std)]
     use std::{
         collections::{BTreeMap, HashMap},
         ffi::OsString,
         net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
         path::PathBuf,
-        time::Duration,
     };
 
     use crate::{ConfigError, Configuration, key::CacheString};
@@ -1363,6 +1384,7 @@ mod extra_tests {
         assert!(context.read::<bool>("maybe").is_err());
     }
 
+    #[cfg(cfg_rs_std)]
     #[test]
     fn network_path_and_socket_parsing() {
         let mut context = TestContext::new();
@@ -1438,6 +1460,7 @@ mod extra_tests {
         }
     }
 
+    #[cfg(cfg_rs_std)]
     #[test]
     fn enums_are_case_insensitive() {
         let mut context = TestContext::new();
@@ -1533,6 +1556,7 @@ mod extra_tests {
         }
     }
 
+    #[cfg(cfg_rs_std)]
     #[test]
     fn vec_and_map_reads_from_configuration() {
         let config = Configuration::builder()

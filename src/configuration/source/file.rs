@@ -7,7 +7,6 @@ use std::{
 
 use crate::{ConfigError, Mutex, err::ConfigLock};
 
-use super::super::HashSource;
 use super::{ConfigSource, ConfigSourceAdaptor, ConfigSourceBuilder, ConfigSourceParser};
 
 /// FileLoader
@@ -89,17 +88,6 @@ impl<L: ConfigSourceParser> ConfigSource for FileLoader<L> {
         *g = time;
         Ok(!flag)
     }
-}
-
-#[doc(hidden)]
-pub fn inline_source_config<S: ConfigSourceParser>(
-    name: String,
-    content: &'static str,
-) -> Result<HashSource, ConfigError> {
-    let v = S::parse_source(content)?;
-    let mut m = HashSource::new(name);
-    v.convert_source(&mut m.prefixed())?;
-    Ok(m)
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -184,7 +172,8 @@ mod test {
     #[test]
     fn inline_source_config_success() {
         // Use the Temp parser; the content does not matter
-        let result = super::inline_source_config::<Temp>("inline".to_string(), "abc");
+        let result =
+            super::super::inline::inline_source_config::<Temp>("inline".to_string(), "abc");
         assert!(result.is_ok());
         let hs = result.unwrap();
         assert_eq!(hs.name(), "inline");
@@ -210,7 +199,7 @@ mod test {
                 vec!["bad"]
             }
         }
-        let result = super::inline_source_config::<Bad>("bad".to_string(), "abc");
+        let result = super::super::inline::inline_source_config::<Bad>("bad".to_string(), "abc");
         assert!(matches!(result, Err(ConfigError::ConfigParseError(_, _))));
     }
 
@@ -440,7 +429,10 @@ mod extra_tests {
 
     #[test]
     fn inline_source_config_propagates_convert_errors() {
-        match inline_source_config::<BadAdaptor>("inline".to_string(), "content") {
+        match super::super::inline::inline_source_config::<BadAdaptor>(
+            "inline".to_string(),
+            "content",
+        ) {
             Err(ConfigError::LockPoisoned) => {}
             other => panic!("unexpected result: {:?}", other.map(|_| ())),
         }

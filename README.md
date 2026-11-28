@@ -18,7 +18,7 @@ Add the format you use to `Cargo.toml`:
 
 ```toml
 [dependencies]
-cfg-rs = { version = "^1.1", features = ["toml"] }
+cfg-rs = { version = "^1.2", features = ["toml"] }
 ```
 
 Create `config/app.toml`:
@@ -242,9 +242,59 @@ The library itself does not depend on `clap`.
 | `log` | minimal logging integration |
 | `coarsetime` | coarse time helpers |
 | `full` | all of the above |
+| `std` | **default**: files, environment variables, arguments, predefined stack, `PathBuf`/`OsString` support |
+| `no_std` | `no_std` + `alloc` build; takes precedence over `std` |
 
 `full` enables `regex` too. Cargo features are additive, so to keep regex
 validation off, list the features you need instead of `full`.
+
+## `no_std` support
+
+`cfg-rs` builds without `std` against `alloc`. Enable the `no_std` feature; it
+wins over the default `std` feature, so `default-features = false` is not
+required:
+
+```toml
+[dependencies]
+cfg-rs = { version = "1.2", features = ["no_std", "toml"] }
+```
+
+`default-features = false` also selects the `no_std` build (the usual Cargo
+idiom), and `default-features = false, features = ["std"]` selects `std` again.
+
+Available without `std`: deriving, `toml`/`json` parsing, `log` integration,
+placeholders, validation (except `regex` rules), the builder and in-memory
+sources, `RefValue`, and compile-time embedded files via `inline_source!`, which
+uses `include_str!` and needs no filesystem:
+
+```rust
+use cfg_rs::*;
+
+#[derive(Debug, FromConfig)]
+struct AppCfg {
+    #[config(default = 8080)]
+    port: u16,
+}
+
+let config = Configuration::builder().set("port", "9090").build().unwrap();
+let app: AppCfg = config.get("").unwrap();
+assert_eq!(app.port, 9090);
+```
+
+What stays `std`-only: files, environment variables, process arguments, the
+predefined stack, `PathBuf`/`OsString` conversions, and the `yaml`, `ini`,
+`rand`, `coarsetime` and `regex` features (their dependencies need `std` today).
+Map fields use `BTreeMap` without `std`; `HashMap`-typed config fields need
+`std`.
+
+Two constraints to know about:
+
+- `no_std` locks are spin locks and are not reentrant. Do not call
+  `RefValue::with` from an interrupt that can preempt a context holding the same
+  value.
+- `no_std` cannot be combined with `yaml`, `ini`, `rand`, `coarsetime` or
+  `regex`; the build fails with an actionable error. For the same reason
+  `--all-features` is invalid (it enables both modes) — use `--features full`.
 
 ## More
 

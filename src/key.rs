@@ -1,6 +1,9 @@
-use std::{cell::RefCell, collections::HashSet};
+use crate::sys::HashSet;
+#[cfg(cfg_rs_std)]
+use crate::sys::RefCell;
 
 use crate::{ConfigError, impl_cache};
+use alloc::string::{String, ToString};
 
 /// Config key, [ConfigSource](source/trait.ConfigSource.html) use this key to access config properties.
 ///
@@ -44,6 +47,7 @@ pub(crate) struct CacheString {
     current: String,
     mark: usize,
 }
+#[cfg(cfg_rs_std)]
 thread_local! {
     static BUG: RefCell<CacheString> = RefCell::new(CacheString::new());
 }
@@ -83,11 +87,24 @@ impl CacheString {
         CacheKey { cache: self }
     }
 
+    // Nested placeholder expansion (`${${g}}`) needs a second key buffer while
+    // the outer one is borrowed. `std` keeps a dedicated thread-local for it;
+    // `no_std` has no thread-local storage and allocates per call, which is
+    // also naturally reentrant.
+    #[cfg(cfg_rs_std)]
     #[inline]
     pub(crate) fn with_key_place<T, F: FnMut(&mut Self) -> Result<T, ConfigError>>(
         f: F,
     ) -> Result<T, ConfigError> {
         BUG.with(move |buf| Self::with_key_buf(buf, f))
+    }
+
+    #[cfg(cfg_rs_no_std)]
+    #[inline]
+    pub(crate) fn with_key_place<T, F: FnMut(&mut Self) -> Result<T, ConfigError>>(
+        f: F,
+    ) -> Result<T, ConfigError> {
+        Self::with_key(f)
     }
 }
 
@@ -118,8 +135,8 @@ impl<'a> CacheKey<'a> {
         &self.cache.current
     }
 }
-impl std::fmt::Display for CacheKey<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for CacheKey<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "{}", self.as_str())
     }
 }
@@ -155,7 +172,7 @@ impl PartialKey<'_> {
 #[derive(Debug)]
 #[allow(variant_size_differences)]
 pub enum PartialKeyIter<'a> {
-    Str(std::str::Split<'a, &'a [char]>),
+    Str(core::str::Split<'a, &'a [char]>),
     Int(Option<usize>),
 }
 

@@ -3,6 +3,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![allow(unused_attributes)]
+#![cfg_attr(all(cfg_rs_no_std, not(test)), no_std)]
 #![warn(
     anonymous_parameters,
     missing_copy_implementations,
@@ -19,6 +20,24 @@
     variant_size_differences
 )]
 
+extern crate alloc;
+
+#[cfg(all(
+    cfg_rs_no_std,
+    any(
+        feature = "yaml",
+        feature = "ini",
+        feature = "rand",
+        feature = "coarsetime",
+        feature = "regex"
+    )
+))]
+compile_error!(
+    "`yaml`, `ini`, `rand`, `coarsetime` and `regex` cannot be combined with `no_std` (they \
+     require `std`); remove `no_std` or those features (note: `--all-features` is not \
+     supported, use `--features full`)"
+);
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod test;
@@ -26,9 +45,12 @@ mod test;
 #[macro_use(quickcheck)]
 extern crate quickcheck_macros;
 
+#[doc(hidden)]
+pub mod __private;
 mod configuration;
 mod err;
 mod key;
+pub(crate) mod sys;
 
 mod prelude;
 pub mod unwrap;
@@ -162,7 +184,12 @@ mod value_ref;
 ///
 /// See the [`validate`] module for the helper functions.
 pub use cfg_derive::{ConfigUnwrap, FromConfig};
+#[cfg(cfg_rs_std)]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
+pub use configuration::PredefinedConfigurationBuilder;
 pub use configuration::source;
+#[cfg(cfg_rs_std)]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub use configuration::source::args::{ArgsParser, ArgsSource, CliArgsParser};
 #[allow(unused_imports)]
 #[cfg(feature = "log")]
@@ -173,10 +200,9 @@ pub use configuration::value::time as _;
 pub use configuration::value::{ByteSize, ConfigValue, FromStrHolder, FromStringValue, FromValue};
 pub use configuration::{
     ConfigContext, Configuration, ConfigurationBuilder, FromConfig, FromConfigWithPrefix,
-    PredefinedConfigurationBuilder,
 };
-pub use err::ConfigError;
 pub(crate) use err::ConfigLock;
+pub use err::{ConfigError, ConfigPath};
 pub use key::ConfigKey;
 pub use prelude::*;
 pub use unwrap::ConfigUnwrap;
@@ -185,9 +211,10 @@ pub use value_ref::RefValue;
 #[doc(hidden)]
 pub use configuration::source::cargo::Cargo;
 #[doc(hidden)]
-pub use configuration::source::file::inline_source_config;
+pub use configuration::source::inline::{inline_source_config, inline_source_dispatch};
 
-use std::sync::*;
+#[cfg(cfg_rs_std)]
+pub(crate) use sys::Mutex;
 
 pub(crate) mod macros {
     macro_rules! cfg_log {
@@ -217,6 +244,7 @@ pub(crate) mod macros {
         };
     }
 
+    #[cfg(cfg_rs_std)]
     #[macro_export]
     #[doc(hidden)]
     macro_rules! impl_cache {
@@ -252,6 +280,29 @@ pub(crate) mod macros {
                         }
                     };
                     (f)(buf)
+                }
+            }
+        };
+    }
+
+    // Without `thread_local!` there is no place to keep a scratch buffer, and a
+    // global one would need a lock (a `no_std` build has no thread-local
+    // storage). Allocate per call instead: `Configuration::get` is a startup
+    // operation, and nested placeholder expansion stays reentrant because every
+    // level owns its buffer.
+    #[cfg(cfg_rs_no_std)]
+    #[macro_export]
+    #[doc(hidden)]
+    macro_rules! impl_cache {
+        ($x:ident) => {
+            impl $x {
+                #[inline]
+                #[allow(dead_code)]
+                pub(crate) fn with_key<T, F: FnMut(&mut Self) -> Result<T, ConfigError>>(
+                    mut f: F,
+                ) -> Result<T, ConfigError> {
+                    let mut buf = $x::new();
+                    (f)(&mut buf)
                 }
             }
         };

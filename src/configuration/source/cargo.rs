@@ -1,6 +1,6 @@
-use std::collections::HashMap;
+use alloc::string::{String, ToString};
 
-use crate::{ConfigError, macros::impl_default};
+use crate::{ConfigError, macros::impl_default, sys::HashMap};
 
 use super::{ConfigSource, ConfigSourceBuilder};
 
@@ -121,6 +121,7 @@ mod test {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod extra_tests {
+    #[cfg(cfg_rs_std)]
     use std::collections::HashMap;
 
     use crate::test::TestConfigExt;
@@ -139,6 +140,7 @@ mod extra_tests {
         assert_eq!(config.get::<String>("pkg.version").unwrap(), "1.2.3");
     }
 
+    #[cfg(cfg_rs_std)]
     #[test]
     fn default_cargo_source_is_empty() {
         let config = Cargo::default().new_config();

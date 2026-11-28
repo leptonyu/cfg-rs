@@ -1,4 +1,7 @@
 //! Yaml config source.
+use alloc::string::ToString;
+use alloc::vec;
+use alloc::vec::Vec;
 use yaml_rust2::YamlLoader;
 
 use super::{ConfigSourceAdaptor, ConfigSourceBuilder, ConfigSourceParser};

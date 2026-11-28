@@ -1,3 +1,7 @@
+use alloc::string::ToString;
+use alloc::vec;
+use alloc::vec::Vec;
+
 use super::{ConfigSourceAdaptor, ConfigSourceBuilder, ConfigSourceParser};
 use crate::ConfigError;
 

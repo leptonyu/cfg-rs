@@ -615,9 +615,9 @@ fn build_validate_block(
         let field_key = || {
             let current_key = context.current_key();
             if current_key.is_empty() {
-                #key.to_string()
+                #crate_path::__private::ToString::to_string(#key)
             } else {
-                format!("{}.{}", current_key, #key)
+                #crate_path::__private::format!("{}.{}", current_key, #key)
             }
         };
     };
@@ -876,7 +876,7 @@ fn wrap_validate_call(
                     return ::core::result::Result::Err(
                         #crate_path::ConfigError::ConfigParseError(
                             (#field_key)(),
-                            #message.to_string(),
+                            #crate_path::__private::ToString::to_string(#message),
                         ),
                     );
                 }

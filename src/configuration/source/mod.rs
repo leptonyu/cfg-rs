@@ -1,8 +1,12 @@
 //! Configuration sources module, see the [examples](https://github.com/leptonyu/cfg-rs/tree/main/examples) for general usage information.
+use alloc::vec::Vec;
+
 use crate::*;
 
 #[allow(unused_imports)]
+#[cfg(cfg_rs_std)]
 use self::file::FileLoader;
+#[cfg(cfg_rs_std)]
 use std::path::PathBuf;
 
 /// Config key module.
@@ -14,12 +18,19 @@ pub use super::ManualSource;
 pub use memory::{ConfigSourceAdaptor, ConfigSourceBuilder};
 
 /// Command-line argument sources.
+#[cfg(cfg_rs_std)]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub mod args;
+#[cfg(cfg_rs_std)]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub use args::{ArgsParser, ArgsSource, CliArgsParser};
 
 pub(crate) mod cargo;
+#[cfg(cfg_rs_std)]
 pub(crate) mod environment;
+#[cfg(cfg_rs_std)]
 pub(crate) mod file;
+pub(crate) mod inline;
 pub(crate) mod memory;
 #[doc(hidden)]
 #[cfg(feature = "rand")]
@@ -43,6 +54,7 @@ $(
 pub mod $nm;
 )+
 
+#[cfg(cfg_rs_std)]
 #[derive(Debug, FromConfig)]
 #[config(prefix = "app.sources", crate = "crate")]
 pub(crate) struct SourceOption {
@@ -54,6 +66,7 @@ pub(crate) struct SourceOption {
     )+
 }
 
+#[cfg(cfg_rs_std)]
 #[inline]
 #[allow(unreachable_code, unused_variables, unused_mut)]
 pub(crate) fn register_by_ext(
@@ -81,6 +94,7 @@ pub(crate) fn register_by_ext(
     Ok(config)
 }
 
+#[cfg(cfg_rs_std)]
 #[allow(unused_mut, unused_variables)]
 pub(crate) fn register_files(
     mut config: Configuration,
@@ -128,37 +142,14 @@ file_block!(
 );
 
 /// Inline config file in repo, see [Supported File Formats](index.html#supported-file-format).
+///
+/// The file is embedded with `include_str!` and parsed at runtime, so it works
+/// in a `no_std` build and without a filesystem. The parser is chosen from the
+/// file extension; the matching feature must be enabled.
 #[macro_export]
 macro_rules! inline_source {
     ($path:literal) => {
-        $crate::inline_source_internal!(
-        $path:
-        toml."toml": "toml" | "tml" => $crate::source::toml::Toml,
-        yaml."yaml": "yaml" | "yml" => $crate::source::yaml::Yaml,
-        json."json": "json" => $crate::source::json::Json,
-        ini."ini": "ini" => $crate::source::ini::Ini,
-        )
-    };
-}
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! inline_source_internal {
-    ($path:literal: $($nm:ident.$name:literal: $($k:pat_param)|* => $x:path,)+) => {
-        match $path.rsplit_once(".") {
-            Some((_, ext)) => {
-                let _name = format!("inline:{}", $path);
-                let _content = include_str!($path);
-                match ext {
-                    $(
-                    #[cfg(feature = $name)]
-                    $($k)|*  => $crate::inline_source_config::<$x>(_name, _content),
-                    )+
-                    _ => Err($crate::ConfigError::ConfigFileNotSupported($path.into()))
-                }
-            }
-            _ => Err($crate::ConfigError::ConfigFileNotSupported($path.into()))
-        }
+        $crate::inline_source_dispatch($path, include_str!($path))
     };
 }
 
@@ -205,11 +196,14 @@ pub trait ConfigSource: Send {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod extra_tests {
+    #[cfg(cfg_rs_std)]
     use std::path::PathBuf;
 
     use super::*;
+    #[cfg(cfg_rs_std)]
+    use crate::Configuration;
     use crate::configuration::HashSource;
-    use crate::{ConfigError, Configuration, from_static_map, source::ConfigSource};
+    use crate::{ConfigError, from_static_map, source::ConfigSource};
 
     struct Minimal;
 
@@ -223,6 +217,8 @@ mod extra_tests {
         }
     }
 
+    #[cfg(cfg_rs_std)]
+    #[cfg(cfg_rs_std)]
     #[test]
     fn register_by_ext_rejects_missing_extension() {
         let path = PathBuf::from("target/no_extension_here");
@@ -235,6 +231,7 @@ mod extra_tests {
         }
     }
 
+    #[cfg(cfg_rs_std)]
     #[test]
     fn register_by_ext_rejects_unknown_extension() {
         let path = PathBuf::from("target/unknown_extension.txt");
@@ -247,6 +244,7 @@ mod extra_tests {
         }
     }
 
+    #[cfg(cfg_rs_std)]
     #[test]
     fn register_by_ext_is_case_sensitive() {
         let path = PathBuf::from("target/uppercase.TOML");
@@ -260,6 +258,7 @@ mod extra_tests {
     }
 
     #[cfg(feature = "toml")]
+    #[cfg(cfg_rs_std)]
     #[test]
     fn register_by_ext_selects_toml_loaders() {
         for path in ["target/register_by_ext.toml", "target/register_by_ext.tml"] {
@@ -282,6 +281,7 @@ mod extra_tests {
     }
 
     #[cfg(feature = "json")]
+    #[cfg(cfg_rs_std)]
     #[test]
     fn register_by_ext_selects_json_loader() {
         let config = register_by_ext(
@@ -309,6 +309,7 @@ mod extra_tests {
         assert!(names[0].contains("[ini]"), "unexpected: {}", names[0]);
     }
 
+    #[cfg(cfg_rs_std)]
     #[test]
     fn source_option_defaults_enable_every_compiled_format() {
         let config = Configuration::new();
@@ -326,6 +327,7 @@ mod extra_tests {
         assert!(_option.ini.enabled);
     }
 
+    #[cfg(cfg_rs_std)]
     #[test]
     fn register_files_adds_one_loader_per_enabled_format() {
         let config = Configuration::new();
@@ -341,6 +343,7 @@ mod extra_tests {
     }
 
     #[cfg(feature = "toml")]
+    #[cfg(cfg_rs_std)]
     #[test]
     fn register_files_skips_disabled_formats() {
         let config = Configuration::builder()
