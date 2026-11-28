@@ -278,6 +278,7 @@ pub use configuration::source::args::{ArgsParser, ArgsSource, CliArgsParser};
 #[allow(unused_imports)]
 #[cfg(feature = "log")]
 pub use configuration::value::log as _;
+// Deprecated: the `coarsetime` feature is kept for 1.x and removed in 2.0.
 #[allow(unused_imports)]
 #[cfg(feature = "coarsetime")]
 pub use configuration::value::time as _;

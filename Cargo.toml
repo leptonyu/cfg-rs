@@ -33,6 +33,7 @@ yaml = ["dep:yaml-rust2", "std"]
 toml = ["dep:toml"]
 json = ["dep:serde_json"]
 log = ["dep:log"]
+# Deprecated: kept for 1.x compatibility; remove the feature and dependency in 2.0.
 coarsetime = ["dep:coarsetime", "std"]
 regex = ["dep:regex", "cfg-derive/regex", "std"]
 std = []

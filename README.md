@@ -305,10 +305,12 @@ and validation messages state the configured bound or rejected value.
 | | 1.2 | 2.0 |
 | --- | --- | --- |
 | Strict checks | opt-in via `.strict(...)` | on by default |
-| Absent `Option<T>` | permissive fallbacks unless strict | `None` |
+| Absent `Option<T>` | permissive fallbacks unless strict | `None`, or the field default when one is set |
 | Wrong container shape | ignored unless strict | error |
 | Unknown keys | ignored unless strict | denied in files/argv/inline, warned for env |
 | `ConfigError` variants | unchanged | `Multiple`/`InvalidDefault` may be added |
+
+See [Upgrade.md](Upgrade.md) for the step-by-step 1.x -> 2.0 migration guide.
 
 Strict mode is a per-load guarantee, not a substitute for environment-dependent
 checks that only the consumer can make. See
@@ -365,13 +367,18 @@ The library itself does not depend on `clap`.
 | `regex` | `#[validate(regex = "...")]` rules, off by default |
 | `rand` | `random.*` values |
 | `log` | minimal logging integration |
-| `coarsetime` | coarse time helpers |
+| `coarsetime` | coarse time helpers (deprecated; removed in 2.0) |
 | `full` | all of the above |
 | `std` | **default**: files, environment variables, arguments, predefined stack, `PathBuf`/`OsString` support |
 | `no_std` | `no_std` + `alloc` build; takes precedence over `std` |
 
 `full` enables `regex` too. Cargo features are additive, so to keep regex
 validation off, list the features you need instead of `full`.
+
+`coarsetime` is deprecated and will be removed in 2.0. It only provides a
+`FromValue` impl for `coarsetime::Duration`; cfg-rs does not use it internally.
+Use `std::time::Duration` or a small wrapper instead. The feature stays
+available in 1.x, including through `full`.
 
 ## `no_std` support
 
