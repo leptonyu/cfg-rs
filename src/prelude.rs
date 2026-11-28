@@ -200,3 +200,101 @@ mod tests {
         assert_eq!(only, OnlyPort { port: 7070 });
     }
 }
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+mod extra_tests {
+    use std::env::set_var;
+
+    use super::*;
+    use crate::FromConfig;
+
+    #[derive(Debug, PartialEq, FromConfig)]
+    #[config(crate = "crate")]
+    struct App {
+        port: u16,
+        host: String,
+    }
+
+    #[test]
+    fn from_map_reports_missing_and_invalid_values() {
+        match from_map::<App, _, _, _>([("port", "8080")], "") {
+            Err(ConfigError::ConfigNotFound(key)) => assert_eq!(key, "host"),
+            other => panic!("unexpected result: {:?}", other),
+        }
+
+        match from_map::<App, _, _, _>([("port", "nope"), ("host", "h")], "") {
+            Err(ConfigError::ConfigCause(_)) => {}
+            other => panic!("unexpected result: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn from_map_ignores_unknown_keys_and_scopes_by_prefix() {
+        let app: App = from_map(
+            [
+                ("scope.port", "1"),
+                ("scope.host", "h"),
+                ("scope.extra", "ignored"),
+            ],
+            "scope",
+        )
+        .unwrap();
+        assert_eq!(
+            app,
+            App {
+                port: 1,
+                host: "h".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "from_static_map failed")]
+    fn from_static_map_panics_on_missing_values() {
+        let _: App = from_static_map!(App, { "port" => "1" });
+    }
+
+    #[test]
+    fn from_env_reports_missing_values() {
+        match from_env::<App>("CFGRSPRELUDEEMPTY") {
+            Err(ConfigError::ConfigNotFound(key)) => assert_eq!(key, "port"),
+            other => panic!("unexpected result: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn from_env_reads_prefixed_variables_and_collections() {
+        #[derive(Debug, FromConfig)]
+        #[config(crate = "crate")]
+        struct EnvCfg {
+            port: u16,
+            hosts: Vec<String>,
+        }
+
+        unsafe {
+            set_var("CFGRSPRELUDE_PORT", "9000");
+            set_var("CFGRSPRELUDE_HOSTS_0", "a");
+            set_var("CFGRSPRELUDE_HOSTS_1", "b");
+        }
+
+        let cfg: EnvCfg = from_env("CFGRSPRELUDE").unwrap();
+        assert_eq!(cfg.port, 9000);
+        assert_eq!(cfg.hosts, vec!["a".to_string(), "b".to_string()]);
+    }
+
+    #[cfg(feature = "rand")]
+    #[test]
+    fn from_map_adds_the_random_source_when_available() {
+        #[derive(Debug, FromConfig)]
+        #[config(crate = "crate")]
+        #[allow(dead_code)]
+        struct RandomCfg {
+            #[config(name = "random.u64")]
+            seed: u64,
+        }
+
+        let _cfg: RandomCfg =
+            from_map::<RandomCfg, _, _, _>(Vec::<(&str, &str)>::new(), "").unwrap();
+    }
+}

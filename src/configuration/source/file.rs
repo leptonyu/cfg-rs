@@ -7,10 +7,8 @@ use std::{
 
 use crate::{ConfigError, Mutex, err::ConfigLock};
 
-use super::{
-    ConfigSource, ConfigSourceAdaptor, ConfigSourceParser,
-    memory::{ConfigSourceBuilder, HashSource},
-};
+use super::super::HashSource;
+use super::{ConfigSource, ConfigSourceAdaptor, ConfigSourceBuilder, ConfigSourceParser};
 
 /// FileLoader
 #[derive(Debug)]
@@ -221,7 +219,7 @@ mod test {
         // required=true plus a missing file must return ConfigFileNotExists
         let path: PathBuf = "target/not_exist_file.tmp".into();
         let loader = <FileLoader<Temp>>::new(path.clone(), true, true);
-        let mut hash_source = crate::source::memory::HashSource::new("test");
+        let mut hash_source = crate::configuration::HashSource::new("test");
         let mut builder = hash_source.prefixed();
         let result = loader.load(&mut builder);
         assert!(matches!(result, Err(ConfigError::ConfigFileNotExists(p)) if p == path));
@@ -238,7 +236,7 @@ mod test {
         f.write_all(b"abc").unwrap();
         f.flush().unwrap();
 
-        let mut hash_source = crate::source::memory::HashSource::new("test");
+        let mut hash_source = crate::configuration::HashSource::new("test");
         let mut builder = hash_source.prefixed();
         // Build the loader
         let loader = <FileLoader<Temp>>::new(path.clone(), true, false);
@@ -248,5 +246,203 @@ mod test {
         assert!(result.is_ok());
 
         std::fs::remove_file(file_path).unwrap();
+    }
+}
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+mod extra_tests {
+    use super::*;
+    use crate::configuration::HashSource;
+    use crate::{
+        Configuration,
+        source::{ConfigSourceAdaptor, ConfigSourceBuilder, ConfigSourceParser},
+    };
+
+    struct ValueParser;
+
+    impl ConfigSourceAdaptor for ValueParser {
+        fn convert_source(self, builder: &mut ConfigSourceBuilder<'_>) -> Result<(), ConfigError> {
+            builder.set("from_file", "yes");
+            Ok(())
+        }
+    }
+
+    impl ConfigSourceParser for ValueParser {
+        type Adaptor = ValueParser;
+
+        fn parse_source(_: &str) -> Result<Self::Adaptor, ConfigError> {
+            Ok(ValueParser)
+        }
+
+        fn file_extensions() -> Vec<&'static str> {
+            vec!["val"]
+        }
+    }
+
+    struct BadParser;
+
+    impl ConfigSourceAdaptor for BadParser {
+        fn convert_source(self, _: &mut ConfigSourceBuilder<'_>) -> Result<(), ConfigError> {
+            Ok(())
+        }
+    }
+
+    impl ConfigSourceParser for BadParser {
+        type Adaptor = BadParser;
+
+        fn parse_source(_: &str) -> Result<Self::Adaptor, ConfigError> {
+            Err(ConfigError::ConfigParseError(
+                "bad".to_string(),
+                "parse failed".to_string(),
+            ))
+        }
+
+        fn file_extensions() -> Vec<&'static str> {
+            vec!["bad"]
+        }
+    }
+
+    struct BadAdaptor;
+
+    impl ConfigSourceAdaptor for BadAdaptor {
+        fn convert_source(self, _: &mut ConfigSourceBuilder<'_>) -> Result<(), ConfigError> {
+            Err(ConfigError::LockPoisoned)
+        }
+    }
+
+    impl ConfigSourceParser for BadAdaptor {
+        type Adaptor = BadAdaptor;
+
+        fn parse_source(_: &str) -> Result<Self::Adaptor, ConfigError> {
+            Ok(BadAdaptor)
+        }
+
+        fn file_extensions() -> Vec<&'static str> {
+            vec!["badap"]
+        }
+    }
+
+    #[test]
+    fn name_and_refresh_capability() {
+        let loader = <FileLoader<ValueParser>>::new("target/name.val".into(), false, true);
+        let name = loader.name();
+        assert!(name.starts_with("file:"), "unexpected: {name}");
+        assert!(name.contains("name.val"), "unexpected: {name}");
+        assert!(name.ends_with(".[val]"), "unexpected: {name}");
+        assert!(loader.allow_refresh());
+    }
+
+    #[test]
+    fn optional_missing_file_is_not_an_error() {
+        let path = "target/no_such_value.val";
+        let _ = std::fs::remove_file(path);
+        let loader = <FileLoader<ValueParser>>::new(path.into(), false, true);
+
+        let mut source = HashSource::new("test");
+        let mut builder = source.prefixed();
+        loader.load(&mut builder).unwrap();
+        assert_eq!(builder.count(), 0);
+    }
+
+    #[test]
+    fn required_missing_file_is_an_error() {
+        let path = PathBuf::from("target/no_such_required.val");
+        let _ = std::fs::remove_file(&path);
+        let loader = <FileLoader<ValueParser>>::new(path.clone(), true, true);
+
+        let mut source = HashSource::new("test");
+        let mut builder = source.prefixed();
+        match loader.load(&mut builder) {
+            Err(ConfigError::ConfigFileNotExists(missing)) => assert_eq!(missing, path),
+            other => panic!("unexpected result: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn existing_file_is_parsed_and_loaded() {
+        let path = "target/value_parser_file.val";
+        std::fs::write(path, "content").unwrap();
+        let config = Configuration::builder()
+            .source(<FileLoader<ValueParser>>::new(path.into(), true, true))
+            .build()
+            .unwrap();
+        assert_eq!(config.get::<String>("from_file").unwrap(), "yes");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn parse_errors_are_propagated() {
+        let path = "target/bad_parser_file.bad";
+        std::fs::write(path, "content").unwrap();
+        let result = Configuration::builder()
+            .source(<FileLoader<BadParser>>::new(path.into(), true, true))
+            .build();
+        match result {
+            Err(ConfigError::ConfigParseError(key, _)) => assert_eq!(key, "bad"),
+            Ok(_) => panic!("expected a parse error"),
+            Err(other) => panic!("unexpected error: {:?}", other),
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn adaptor_errors_are_propagated() {
+        let path = "target/bad_adaptor_file.badap";
+        std::fs::write(path, "content").unwrap();
+        let result = Configuration::builder()
+            .source(<FileLoader<BadAdaptor>>::new(path.into(), true, true))
+            .build();
+        assert!(matches!(result, Err(ConfigError::LockPoisoned)));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn refreshable_detects_new_files() {
+        let path = "target/refreshable_new.val";
+        let _ = std::fs::remove_file(path);
+        let loader = <FileLoader<ValueParser>>::new(path.into(), false, true);
+        assert!(!loader.refreshable().unwrap());
+
+        std::fs::write(path, "content").unwrap();
+        assert!(loader.refreshable().unwrap());
+        assert!(!loader.refreshable().unwrap());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn extension_less_path_tries_every_known_extension() {
+        let path = "target/multi_file_lookup";
+        let file = "target/multi_file_lookup.val";
+        std::fs::write(file, "content").unwrap();
+
+        let loader = <FileLoader<ValueParser>>::new(path.into(), true, false);
+        let mut source = HashSource::new("test");
+        let mut builder = source.prefixed();
+        loader.load(&mut builder).unwrap();
+        assert_eq!(builder.count(), 1);
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn extension_less_missing_file_reports_the_original_path() {
+        let path = PathBuf::from("target/no_multi_file_lookup");
+        let _ = std::fs::remove_file(&path);
+        let loader = <FileLoader<ValueParser>>::new(path.clone(), true, false);
+
+        let mut source = HashSource::new("test");
+        let mut builder = source.prefixed();
+        match loader.load(&mut builder) {
+            Err(ConfigError::ConfigFileNotExists(missing)) => assert_eq!(missing, path),
+            other => panic!("unexpected result: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn inline_source_config_propagates_convert_errors() {
+        match inline_source_config::<BadAdaptor>("inline".to_string(), "content") {
+            Err(ConfigError::LockPoisoned) => {}
+            other => panic!("unexpected result: {:?}", other.map(|_| ())),
+        }
     }
 }

@@ -10,7 +10,8 @@ use std::{
     time::Duration,
 };
 
-use crate::{ConfigContext, FromConfig, err::ConfigError};
+use super::{ConfigContext, FromConfig};
+use crate::err::ConfigError;
 
 mod byte;
 pub use self::byte::ByteSize;
@@ -577,10 +578,7 @@ mod test {
             &mut self,
             val: impl Into<ConfigValue<'a>>,
         ) -> Result<T, ConfigError> {
-            T::from_config(
-                &mut self.0.source.new_context(&mut self.1),
-                Some(val.into()),
-            )
+            T::from_config(&mut self.0.new_context(&mut self.1), Some(val.into()))
         }
     }
 
@@ -878,10 +876,10 @@ mod test {
 
         #[cfg(feature = "rand")]
         {
-            let v1 = ConfigValue::Rand(crate::value::RandValue::U8);
+            let v1 = ConfigValue::Rand(RandValue::U8);
             let v2 = v1.clone_static();
             match v2 {
-                ConfigValue::Rand(crate::value::RandValue::U8) => {}
+                ConfigValue::Rand(RandValue::U8) => {}
                 _ => panic!("Expected Rand(U8) variant"),
             }
         }
@@ -892,11 +890,11 @@ mod test {
         let mut context = TestContext::new();
         // None value should return Ok(())
         let v: Result<(), ConfigError> =
-            <()>::from_config(&mut context.0.source.new_context(&mut context.1), None);
+            <()>::from_config(&mut context.0.new_context(&mut context.1), None);
         assert!(v.is_ok());
         // Some value should also return Ok(())
         let v: Result<(), ConfigError> = <()>::from_config(
-            &mut context.0.source.new_context(&mut context.1),
+            &mut context.0.new_context(&mut context.1),
             Some(ConfigValue::Int(1)),
         );
         assert!(v.is_ok());
@@ -923,21 +921,21 @@ mod test {
         let mut context = TestContext::new();
         // StrRef
         let v = <Dummy as FromValue>::from_value(
-            &mut context.0.source.new_context(&mut context.1),
+            &mut context.0.new_context(&mut context.1),
             ConfigValue::StrRef("abc"),
         );
         assert!(v.is_ok());
 
         // Str
         let v = <Dummy as FromValue>::from_value(
-            &mut context.0.source.new_context(&mut context.1),
+            &mut context.0.new_context(&mut context.1),
             ConfigValue::Str("abc".to_string()),
         );
         assert!(v.is_ok());
 
         // A non-string value must fail
         let v = <Dummy as FromValue>::from_value(
-            &mut context.0.source.new_context(&mut context.1),
+            &mut context.0.new_context(&mut context.1),
             ConfigValue::Int(1),
         );
         assert!(v.is_err());
@@ -949,38 +947,38 @@ mod test {
 
         // StrRef true/false
         let v = <bool as FromValue>::from_value(
-            &mut context.0.source.new_context(&mut context.1),
+            &mut context.0.new_context(&mut context.1),
             ConfigValue::StrRef("true"),
         );
         assert!(v.unwrap());
         let v = <bool as FromValue>::from_value(
-            &mut context.0.source.new_context(&mut context.1),
+            &mut context.0.new_context(&mut context.1),
             ConfigValue::StrRef("no"),
         );
         assert!(!v.unwrap());
 
         // Str true/false
         let v = <bool as FromValue>::from_value(
-            &mut context.0.source.new_context(&mut context.1),
+            &mut context.0.new_context(&mut context.1),
             ConfigValue::Str("yes".to_string()),
         );
         assert!(v.unwrap());
         let v = <bool as FromValue>::from_value(
-            &mut context.0.source.new_context(&mut context.1),
+            &mut context.0.new_context(&mut context.1),
             ConfigValue::Str("false".to_string()),
         );
         assert!(!v.unwrap());
 
         // Bool
         let v = <bool as FromValue>::from_value(
-            &mut context.0.source.new_context(&mut context.1),
+            &mut context.0.new_context(&mut context.1),
             ConfigValue::Bool(true),
         );
         assert!(v.unwrap());
 
         // Invalid type
         let v = <bool as FromValue>::from_value(
-            &mut context.0.source.new_context(&mut context.1),
+            &mut context.0.new_context(&mut context.1),
             ConfigValue::Int(1),
         );
         assert!(v.is_err());
@@ -992,12 +990,12 @@ mod test {
 
         let mut context = TestContext::new();
         // Parses successfully
-        let r = Holder::from_str_value(&mut context.0.source.new_context(&mut context.1), "123");
+        let r = Holder::from_str_value(&mut context.0.new_context(&mut context.1), "123");
         assert!(r.is_ok());
         assert_eq!(r.unwrap().0, 123u32);
 
         // Fails to parse
-        let r = Holder::from_str_value(&mut context.0.source.new_context(&mut context.1), "abc");
+        let r = Holder::from_str_value(&mut context.0.new_context(&mut context.1), "abc");
         assert!(r.is_err());
         // The error must be ConfigError::ConfigCause(ParseIntError)
         match r {
@@ -1013,25 +1011,25 @@ mod test {
         macro_rules! check_int {
             ($ty:ty, $val:expr, $expect:expr) => {
                 let v = <$ty as FromValue>::from_value(
-                    &mut context.0.source.new_context(&mut context.1),
+                    &mut context.0.new_context(&mut context.1),
                     ConfigValue::Int($val),
                 );
                 assert_eq!(v.unwrap(), $expect);
 
                 let v = <$ty as FromValue>::from_value(
-                    &mut context.0.source.new_context(&mut context.1),
+                    &mut context.0.new_context(&mut context.1),
                     ConfigValue::StrRef(&$val.to_string()),
                 );
                 assert_eq!(v.unwrap(), $expect);
 
                 let v = <$ty as FromValue>::from_value(
-                    &mut context.0.source.new_context(&mut context.1),
+                    &mut context.0.new_context(&mut context.1),
                     ConfigValue::Str($val.to_string()),
                 );
                 assert_eq!(v.unwrap(), $expect);
 
                 let v = <$ty as FromValue>::from_value(
-                    &mut context.0.source.new_context(&mut context.1),
+                    &mut context.0.new_context(&mut context.1),
                     ConfigValue::Float($val as f64),
                 );
                 assert_eq!(v.unwrap(), $expect);
@@ -1050,7 +1048,7 @@ mod test {
 
         // Invalid type
         let v = <i8 as FromValue>::from_value(
-            &mut context.0.source.new_context(&mut context.1),
+            &mut context.0.new_context(&mut context.1),
             ConfigValue::Bool(true),
         );
         assert!(v.is_err());
@@ -1063,19 +1061,19 @@ mod test {
         macro_rules! check_float {
             ($ty:ty, $val:expr, $expect:expr) => {
                 let v = <$ty as FromValue>::from_value(
-                    &mut context.0.source.new_context(&mut context.1),
+                    &mut context.0.new_context(&mut context.1),
                     ConfigValue::Float($val),
                 );
                 assert!((v.unwrap() - $expect).abs() < 1e-6);
 
                 let v = <$ty as FromValue>::from_value(
-                    &mut context.0.source.new_context(&mut context.1),
+                    &mut context.0.new_context(&mut context.1),
                     ConfigValue::StrRef(&$val.to_string()),
                 );
                 assert!((v.unwrap() - $expect).abs() < 1e-6);
 
                 let v = <$ty as FromValue>::from_value(
-                    &mut context.0.source.new_context(&mut context.1),
+                    &mut context.0.new_context(&mut context.1),
                     ConfigValue::Str($val.to_string()),
                 );
                 assert!((v.unwrap() - $expect).abs() < 1e-6);
@@ -1086,7 +1084,7 @@ mod test {
         check_float!(f64, 4.56, 4.56f64);
 
         let v = <f32 as FromValue>::from_value(
-            &mut context.0.source.new_context(&mut context.1),
+            &mut context.0.new_context(&mut context.1),
             ConfigValue::Bool(true),
         );
         assert!(v.is_err());
@@ -1098,56 +1096,45 @@ mod test {
 
         // Seconds
         assert_eq!(
-            parse_duration_from_str(&mut context.0.source.new_context(&mut context.1), "123s")
-                .unwrap(),
+            parse_duration_from_str(&mut context.0.new_context(&mut context.1), "123s").unwrap(),
             Duration::new(123, 0)
         );
         // Minutes
         assert_eq!(
-            parse_duration_from_str(&mut context.0.source.new_context(&mut context.1), "2m")
-                .unwrap(),
+            parse_duration_from_str(&mut context.0.new_context(&mut context.1), "2m").unwrap(),
             Duration::new(120, 0)
         );
         // Hours
         assert_eq!(
-            parse_duration_from_str(&mut context.0.source.new_context(&mut context.1), "3h")
-                .unwrap(),
+            parse_duration_from_str(&mut context.0.new_context(&mut context.1), "3h").unwrap(),
             Duration::new(3 * 3600, 0)
         );
         // Milliseconds
         assert_eq!(
-            parse_duration_from_str(&mut context.0.source.new_context(&mut context.1), "5ms")
-                .unwrap(),
+            parse_duration_from_str(&mut context.0.new_context(&mut context.1), "5ms").unwrap(),
             Duration::new(0, 5_000_000)
         );
         // Microseconds
         assert_eq!(
-            parse_duration_from_str(&mut context.0.source.new_context(&mut context.1), "7us")
-                .unwrap(),
+            parse_duration_from_str(&mut context.0.new_context(&mut context.1), "7us").unwrap(),
             Duration::new(0, 7_000)
         );
         // Nanoseconds
         assert_eq!(
-            parse_duration_from_str(&mut context.0.source.new_context(&mut context.1), "9ns")
-                .unwrap(),
+            parse_duration_from_str(&mut context.0.new_context(&mut context.1), "9ns").unwrap(),
             Duration::new(0, 9)
         );
         // No unit: defaults to seconds
         assert_eq!(
-            parse_duration_from_str(&mut context.0.source.new_context(&mut context.1), "11")
-                .unwrap(),
+            parse_duration_from_str(&mut context.0.new_context(&mut context.1), "11").unwrap(),
             Duration::new(11, 0)
         );
         // Malformed input
         assert!(
-            parse_duration_from_str(&mut context.0.source.new_context(&mut context.1), "abc")
-                .is_err()
+            parse_duration_from_str(&mut context.0.new_context(&mut context.1), "abc").is_err()
         );
         // Unsupported unit
-        assert!(
-            parse_duration_from_str(&mut context.0.source.new_context(&mut context.1), "1x")
-                .is_err()
-        );
+        assert!(parse_duration_from_str(&mut context.0.new_context(&mut context.1), "1x").is_err());
     }
 
     #[test]
@@ -1156,42 +1143,42 @@ mod test {
 
         // String (seconds)
         let v = <Duration as FromValue>::from_value(
-            &mut context.0.source.new_context(&mut context.1),
+            &mut context.0.new_context(&mut context.1),
             ConfigValue::Str("123".to_string()),
         );
         assert_eq!(v.unwrap(), Duration::new(123, 0));
 
         // String (with unit)
         let v = <Duration as FromValue>::from_value(
-            &mut context.0.source.new_context(&mut context.1),
+            &mut context.0.new_context(&mut context.1),
             ConfigValue::Str("2m".to_string()),
         );
         assert_eq!(v.unwrap(), Duration::new(120, 0));
 
         // StrRef
         let v = <Duration as FromValue>::from_value(
-            &mut context.0.source.new_context(&mut context.1),
+            &mut context.0.new_context(&mut context.1),
             ConfigValue::StrRef("3h"),
         );
         assert_eq!(v.unwrap(), Duration::new(3 * 3600, 0));
 
         // Int
         let v = <Duration as FromValue>::from_value(
-            &mut context.0.source.new_context(&mut context.1),
+            &mut context.0.new_context(&mut context.1),
             ConfigValue::Int(7),
         );
         assert_eq!(v.unwrap(), Duration::new(7, 0));
 
         // Float
         let v = <Duration as FromValue>::from_value(
-            &mut context.0.source.new_context(&mut context.1),
+            &mut context.0.new_context(&mut context.1),
             ConfigValue::Float(1.5),
         );
         assert!((v.unwrap().as_secs_f64() - 1.5).abs() < 1e-6);
 
         // Invalid type
         let v = <Duration as FromValue>::from_value(
-            &mut context.0.source.new_context(&mut context.1),
+            &mut context.0.new_context(&mut context.1),
             ConfigValue::Bool(true),
         );
         assert!(v.is_err());
@@ -1216,7 +1203,7 @@ mod test {
         // Lowercase matches
         assert_eq!(
             <MyEnum as FromStringValue>::from_str_value(
-                &mut context.0.source.new_context(&mut context.1),
+                &mut context.0.new_context(&mut context.1),
                 "foo"
             )
             .unwrap(),
@@ -1224,7 +1211,7 @@ mod test {
         );
         assert_eq!(
             <MyEnum as FromStringValue>::from_str_value(
-                &mut context.0.source.new_context(&mut context.1),
+                &mut context.0.new_context(&mut context.1),
                 "bar"
             )
             .unwrap(),
@@ -1232,7 +1219,7 @@ mod test {
         );
         assert_eq!(
             <MyEnum as FromStringValue>::from_str_value(
-                &mut context.0.source.new_context(&mut context.1),
+                &mut context.0.new_context(&mut context.1),
                 "baz"
             )
             .unwrap(),
@@ -1242,7 +1229,7 @@ mod test {
         // Uppercase matches (case-insensitive)
         assert_eq!(
             <MyEnum as FromStringValue>::from_str_value(
-                &mut context.0.source.new_context(&mut context.1),
+                &mut context.0.new_context(&mut context.1),
                 "FOO"
             )
             .unwrap(),
@@ -1251,9 +1238,374 @@ mod test {
 
         // Unknown value returns error
         let err = <MyEnum as FromStringValue>::from_str_value(
-            &mut context.0.source.new_context(&mut context.1),
+            &mut context.0.new_context(&mut context.1),
             "unknown",
         );
         assert!(err.is_err());
+    }
+}
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+mod extra_tests {
+    use std::{
+        collections::{BTreeMap, HashMap},
+        ffi::OsString,
+        net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
+        path::PathBuf,
+        time::Duration,
+    };
+
+    use crate::{ConfigError, Configuration, key::CacheString};
+
+    use super::*;
+
+    struct TestContext(Configuration, CacheString);
+
+    impl TestContext {
+        fn new() -> Self {
+            Self(Configuration::new(), CacheString::new())
+        }
+
+        #[allow(single_use_lifetimes)]
+        fn read<'a, T: FromConfig>(
+            &mut self,
+            value: impl Into<ConfigValue<'a>>,
+        ) -> Result<T, ConfigError> {
+            T::from_config(&mut self.0.new_context(&mut self.1), Some(value.into()))
+        }
+    }
+
+    #[test]
+    fn option_and_result_wrapping() {
+        let mut context = TestContext::new();
+
+        let value: Option<String> = context.read("").unwrap();
+        assert_eq!(value, Some(String::new()));
+
+        let value: Option<u8> = context.read("").unwrap();
+        assert_eq!(value, None);
+
+        // Only `ConfigNotFound` is swallowed by `Option`.
+        assert!(matches!(
+            context.read::<Option<u8>>("abc"),
+            Err(ConfigError::ConfigCause(_))
+        ));
+
+        let value: Result<u8, ConfigError> = context.read("abc").unwrap();
+        assert!(value.is_err());
+        let value: Result<u8, ConfigError> = context.read(7u8).unwrap();
+        assert_eq!(value.unwrap(), 7);
+    }
+
+    #[test]
+    fn empty_values_become_not_found_or_empty_strings() {
+        let mut context = TestContext::new();
+        assert!(matches!(
+            context.read::<u8>(""),
+            Err(ConfigError::ConfigNotFound(_))
+        ));
+        assert_eq!(context.read::<String>("").unwrap(), "");
+        let _: () = context.read("").unwrap();
+    }
+
+    #[test]
+    fn integer_conversions_enforce_bounds() {
+        let mut context = TestContext::new();
+
+        assert!(context.read::<u8>(ConfigValue::Int(-1)).is_err());
+        assert!(context.read::<u8>(ConfigValue::Int(256)).is_err());
+        assert!(context.read::<i8>(ConfigValue::Int(128)).is_err());
+        assert!(context.read::<u64>(ConfigValue::Int(-1)).is_err());
+
+        assert_eq!(context.read::<u8>(ConfigValue::Int(255)).unwrap(), 255);
+        assert_eq!(
+            context.read::<i128>(ConfigValue::Int(i64::MIN)).unwrap(),
+            i64::MIN as i128
+        );
+        // Floats are checked for finiteness and then truncated.
+        assert_eq!(context.read::<u8>(ConfigValue::Float(3.9)).unwrap(), 3);
+        assert_eq!(context.read::<i64>(ConfigValue::Float(-3.9)).unwrap(), -3);
+    }
+
+    #[test]
+    fn non_finite_floats_are_rejected() {
+        let mut context = TestContext::new();
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            match context.read::<f64>(ConfigValue::Float(value)) {
+                Err(ConfigError::ConfigParseError(_, message)) => {
+                    assert_eq!(message, "infinite");
+                }
+                other => panic!("unexpected result: {:?}", other),
+            }
+        }
+        assert!(context.read::<f32>(ConfigValue::Float(f64::NAN)).is_err());
+    }
+
+    #[test]
+    fn string_and_bool_conversions() {
+        let mut context = TestContext::new();
+
+        assert_eq!(context.read::<String>(ConfigValue::Int(-5)).unwrap(), "-5");
+        assert_eq!(
+            context.read::<String>(ConfigValue::Float(2.5)).unwrap(),
+            "2.5"
+        );
+        assert_eq!(
+            context.read::<String>(ConfigValue::Bool(false)).unwrap(),
+            "false"
+        );
+
+        assert!(context.read::<bool>("YES").unwrap());
+        assert!(context.read::<bool>("true").unwrap());
+        assert!(!context.read::<bool>("No").unwrap());
+        assert!(!context.read::<bool>("FALSE").unwrap());
+        assert!(context.read::<bool>("maybe").is_err());
+    }
+
+    #[test]
+    fn network_path_and_socket_parsing() {
+        let mut context = TestContext::new();
+
+        let v4 = Ipv4Addr::new(127, 0, 0, 1);
+        let v6 = Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 1);
+        assert_eq!(context.read::<Ipv4Addr>("127.0.0.1").unwrap(), v4);
+        assert_eq!(context.read::<Ipv6Addr>("::1").unwrap(), v6);
+        assert_eq!(context.read::<IpAddr>("::1").unwrap(), IpAddr::V6(v6));
+        assert_eq!(
+            context.read::<SocketAddrV4>("127.0.0.1:80").unwrap(),
+            SocketAddrV4::new(v4, 80)
+        );
+        assert_eq!(
+            context.read::<SocketAddrV6>("[::1]:8080").unwrap(),
+            SocketAddrV6::new(v6, 8080, 0, 0)
+        );
+        assert_eq!(
+            context.read::<SocketAddr>("127.0.0.1:80").unwrap(),
+            "127.0.0.1:80".parse().unwrap()
+        );
+        assert_eq!(
+            context.read::<OsString>("/tmp").unwrap(),
+            OsString::from("/tmp")
+        );
+        assert_eq!(
+            context.read::<PathBuf>("/tmp").unwrap(),
+            PathBuf::from("/tmp")
+        );
+        assert!(context.read::<Ipv4Addr>("not-an-ip").is_err());
+    }
+
+    #[test]
+    fn duration_accepts_all_units_and_rejects_garbage() {
+        let mut context = TestContext::new();
+
+        assert_eq!(context.read::<Duration>("0").unwrap(), Duration::ZERO);
+        assert_eq!(
+            context.read::<Duration>("1h").unwrap(),
+            Duration::from_secs(3600)
+        );
+        assert_eq!(
+            context.read::<Duration>("2m").unwrap(),
+            Duration::from_secs(120)
+        );
+        assert_eq!(
+            context.read::<Duration>("3s").unwrap(),
+            Duration::from_secs(3)
+        );
+        assert_eq!(
+            context.read::<Duration>("4ms").unwrap(),
+            Duration::from_millis(4)
+        );
+        assert_eq!(
+            context.read::<Duration>("5us").unwrap(),
+            Duration::from_micros(5)
+        );
+        assert_eq!(
+            context.read::<Duration>("6ns").unwrap(),
+            Duration::from_nanos(6)
+        );
+        assert_eq!(
+            context.read::<Duration>(ConfigValue::Float(0.5)).unwrap(),
+            Duration::from_millis(500)
+        );
+
+        for bad in ["1H", "1 h", "1h30m", "suffix", "--1"] {
+            assert!(
+                context.read::<Duration>(bad).is_err(),
+                "expected {:?} to be rejected",
+                bad
+            );
+        }
+    }
+
+    #[test]
+    fn enums_are_case_insensitive() {
+        let mut context = TestContext::new();
+
+        assert_eq!(context.read::<Shutdown>("READ").unwrap(), Shutdown::Read);
+        assert_eq!(context.read::<Shutdown>("both").unwrap(), Shutdown::Both);
+        assert!(context.read::<Shutdown>("none").is_err());
+
+        assert_eq!(context.read::<Ordering>("less").unwrap(), Ordering::Less);
+        assert_eq!(context.read::<Ordering>("EQ").unwrap(), Ordering::Equal);
+        assert_eq!(
+            context.read::<Ordering>("greater").unwrap(),
+            Ordering::Greater
+        );
+        assert!(context.read::<Ordering>("neq").is_err());
+    }
+
+    #[cfg(feature = "log")]
+    #[test]
+    fn log_levels_parse() {
+        let mut context = TestContext::new();
+
+        assert_eq!(
+            context.read::<::log::LevelFilter>("off").unwrap(),
+            ::log::LevelFilter::Off
+        );
+        assert_eq!(
+            context.read::<::log::LevelFilter>("warn").unwrap(),
+            ::log::LevelFilter::Warn
+        );
+        assert_eq!(
+            context.read::<::log::Level>("error").unwrap(),
+            ::log::Level::Error
+        );
+        assert!(context.read::<::log::Level>("nope").is_err());
+    }
+
+    #[test]
+    fn from_str_holder_reads_from_str_values() {
+        let mut context = TestContext::new();
+
+        let holder: FromStrHolder<SocketAddr> = context.read("127.0.0.1:80").unwrap();
+        assert_eq!(holder.0, "127.0.0.1:80".parse().unwrap());
+
+        assert!(matches!(
+            context.read::<FromStrHolder<u32>>("abc"),
+            Err(ConfigError::ConfigCause(_))
+        ));
+    }
+
+    #[test]
+    fn config_value_from_implementations() {
+        match ConfigValue::from(true) {
+            ConfigValue::Bool(true) => {}
+            other => panic!("unexpected value: {:?}", other),
+        }
+        match ConfigValue::from("s") {
+            ConfigValue::StrRef("s") => {}
+            other => panic!("unexpected value: {:?}", other),
+        }
+        match ConfigValue::from(String::from("s")) {
+            ConfigValue::Str(v) if v == "s" => {}
+            other => panic!("unexpected value: {:?}", other),
+        }
+        match ConfigValue::from(u64::MAX) {
+            ConfigValue::Str(v) => assert_eq!(v, u64::MAX.to_string()),
+            other => panic!("unexpected value: {:?}", other),
+        }
+        match ConfigValue::from(i128::MIN) {
+            ConfigValue::Str(v) => assert_eq!(v, i128::MIN.to_string()),
+            other => panic!("unexpected value: {:?}", other),
+        }
+        match ConfigValue::from(5i128) {
+            ConfigValue::Int(5) => {}
+            other => panic!("unexpected value: {:?}", other),
+        }
+        match ConfigValue::from(1.5f32) {
+            ConfigValue::Float(v) if (v - 1.5).abs() < 1e-6 => {}
+            other => panic!("unexpected value: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn type_mismatch_reports_actual_and_expected_types() {
+        let mut context = TestContext::new();
+        match context.read::<bool>(ConfigValue::Int(1)) {
+            Err(ConfigError::ConfigTypeMismatch(key, actual, expected)) => {
+                assert_eq!(key, "");
+                assert_eq!(actual, "Integer");
+                assert_eq!(expected, "bool");
+            }
+            other => panic!("unexpected result: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn vec_and_map_reads_from_configuration() {
+        let config = Configuration::builder()
+            .set("list[0]", "a")
+            .set("list[2]", "c")
+            .set("map.a", "1")
+            .set("map.b", "2")
+            .set("nested.x[0]", "true")
+            .build()
+            .unwrap();
+
+        let list: Vec<Option<String>> = config.get("list").unwrap();
+        assert_eq!(
+            list,
+            vec![Some("a".to_string()), None, Some("c".to_string())]
+        );
+
+        let map: HashMap<String, u8> = config.get("map").unwrap();
+        assert_eq!(map.get("a"), Some(&1));
+        assert_eq!(map.get("b"), Some(&2));
+
+        let sorted: BTreeMap<String, Vec<bool>> = config.get("nested").unwrap();
+        assert_eq!(sorted.get("x"), Some(&vec![true]));
+
+        let empty: Vec<String> = config.get("missing").unwrap();
+        assert!(empty.is_empty());
+        let empty: HashMap<String, String> = config.get("missing").unwrap();
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn vec_ignores_the_inline_value() {
+        let mut context = TestContext::new();
+        let value: Vec<String> = context.read(1u8).unwrap();
+        assert!(value.is_empty());
+    }
+
+    #[test]
+    fn from_value_empty_value_defaults() {
+        let context = TestContext::new();
+
+        let mut cache = CacheString::new();
+        assert!(<u8 as FromValue>::empty_value(&mut context.0.new_context(&mut cache)).is_err());
+
+        let mut cache = CacheString::new();
+        assert_eq!(
+            <String as FromValue>::empty_value(&mut context.0.new_context(&mut cache)).unwrap(),
+            ""
+        );
+    }
+
+    #[cfg(feature = "rand")]
+    #[test]
+    fn string_rejects_random_values() {
+        let mut context = TestContext::new();
+        match context.read::<String>(ConfigValue::Rand(RandValue::U8)) {
+            Err(ConfigError::ConfigParseError(_, message)) => {
+                assert_eq!(message, "ConfigValueError");
+            }
+            other => panic!("unexpected result: {:?}", other),
+        }
+    }
+
+    #[cfg(feature = "rand")]
+    #[test]
+    fn random_values_report_type_mismatch() {
+        let mut context = TestContext::new();
+        match context.read::<bool>(ConfigValue::Rand(RandValue::U8)) {
+            Err(ConfigError::ConfigTypeMismatch(_, actual, expected)) => {
+                assert_eq!(actual, "Random");
+                assert_eq!(expected, "bool");
+            }
+            other => panic!("unexpected result: {:?}", other),
+        }
     }
 }

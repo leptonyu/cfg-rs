@@ -1,5 +1,5 @@
+use crate::configuration::HashSource;
 use crate::source::ConfigSource;
-use crate::source::memory::HashSource;
 use crate::*;
 
 pub(crate) trait TestConfigExt: ConfigSource + Sized + 'static {

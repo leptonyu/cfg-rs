@@ -6,41 +6,16 @@ use std::{
 };
 
 use crate::{
-    ConfigError, ConfigKey, ConfigValue, PartialKeyCollector,
+    ConfigError, ConfigValue,
     key::{PartialKey, PartialKeyIter},
-    source::{ConfigSource, ConfigSourceAdaptor},
-    value_ref::Refresher,
 };
-
-/// Hash Source.
-#[doc(hidden)]
-#[allow(missing_debug_implementations, unreachable_pub)]
-pub struct HashSource {
-    pub(crate) value: HashMap<String, HashValue>,
-    name: String,
-    pub(crate) refs: Refresher,
-}
-
-impl ConfigSource for HashSource {
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn load(&self, builder: &mut ConfigSourceBuilder<'_>) -> Result<(), ConfigError> {
-        for (k, v) in &self.value {
-            if let Some(v) = &v.value {
-                builder.set(k, v.clone_static());
-            }
-        }
-        Ok(())
-    }
-}
 
 /// Hash Value.
 #[derive(Debug)]
 pub(crate) struct HashValue {
-    sub_str: HashSet<String>,
-    sub_int: Option<usize>,
-    value: Option<ConfigValue<'static>>,
+    pub(crate) sub_str: HashSet<String>,
+    pub(crate) sub_int: Option<usize>,
+    pub(crate) value: Option<ConfigValue<'static>>,
 }
 
 /// Config source builder.
@@ -84,58 +59,13 @@ impl HashValue {
     }
 }
 
-impl HashSource {
-    pub(crate) fn new<K: Into<String>>(name: K) -> Self {
+impl<'a> ConfigSourceBuilder<'a> {
+    pub(crate) fn new(map: &'a mut HashMap<String, HashValue>) -> Self {
         Self {
-            value: HashMap::new(),
-            name: name.into(),
-            refs: Refresher::new(),
-        }
-    }
-
-    #[inline]
-    pub(crate) fn prefixed(&mut self) -> ConfigSourceBuilder<'_> {
-        ConfigSourceBuilder {
             key: vec![],
-            map: &mut self.value,
+            map,
             count: 0,
         }
-    }
-
-    pub(crate) fn get_value(&self, key: &ConfigKey<'_>) -> Option<ConfigValue<'_>> {
-        let key = key.as_str();
-        self.value
-            .get(key)
-            .and_then(|f| f.value.as_ref())
-            .map(|v| match v {
-                ConfigValue::StrRef(v) => ConfigValue::StrRef(v),
-                ConfigValue::Str(v) => ConfigValue::StrRef(v),
-                ConfigValue::Int(v) => ConfigValue::Int(*v),
-                ConfigValue::Float(v) => ConfigValue::Float(*v),
-                ConfigValue::Bool(v) => ConfigValue::Bool(*v),
-                #[cfg(feature = "rand")]
-                ConfigValue::Rand(v) => ConfigValue::Rand(*v),
-            })
-    }
-
-    pub(crate) fn collect_keys<'a>(
-        &'a self,
-        prefix: &ConfigKey<'_>,
-        sub: &mut PartialKeyCollector<'a>,
-    ) {
-        if let Some(v) = self.value.get(prefix.as_str()) {
-            for k in v.sub_str.iter() {
-                sub.str_key.insert(k.as_str());
-            }
-            if let Some(i) = v.sub_int {
-                sub.insert_int(i);
-            }
-        }
-    }
-    pub(crate) fn set<K: Borrow<str>, V: Into<ConfigValue<'static>>>(mut self, k: K, v: V) -> Self {
-        let mut c = self.prefixed();
-        c.set(k.borrow(), v);
-        self
     }
 }
 
@@ -223,10 +153,27 @@ impl ConfigSourceBuilder<'_> {
     }
 }
 
+/// Config source adaptor is an intermediate representation of config source.
+/// It can convert to [`ConfigSource`](crate::source::ConfigSource). We have toml, yaml and json values implement this trait.
+///
+/// Config source adaptor examples:
+/// * Toml format.
+/// * Yaml format.
+/// * Json format.
+/// * Ini  format.
+/// * ...
+pub trait ConfigSourceAdaptor {
+    /// Convert adaptor to standard config source.
+    fn convert_source(self, builder: &mut ConfigSourceBuilder<'_>) -> Result<(), ConfigError>;
+}
+
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::configuration::HashSource;
+    use crate::key::PartialKeyCollector;
+    use crate::source::ConfigSource;
 
     #[test]
     fn hash_source_new_and_name() {
@@ -406,5 +353,171 @@ mod tests {
         let mut key = cache.new_key();
         key.push("notfound");
         assert!(hs.get_value(&key).is_none());
+    }
+}
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+mod extra_tests {
+    use super::*;
+    use crate::configuration::HashSource;
+    use crate::key::{CacheString, PartialKeyCollector};
+    use crate::source::ConfigSource;
+
+    fn value_of<'a>(source: &'a HashSource, key: &str) -> Option<ConfigValue<'a>> {
+        let mut cache = CacheString::new();
+        let mut cache_key = cache.new_key();
+        cache_key.push(key);
+        source.get_value(&cache_key)
+    }
+
+    enum Adaptor {
+        Insert(&'static str),
+        Fail,
+    }
+
+    impl ConfigSourceAdaptor for Adaptor {
+        fn convert_source(self, builder: &mut ConfigSourceBuilder<'_>) -> Result<(), ConfigError> {
+            match self {
+                Adaptor::Insert(value) => {
+                    builder.insert(value);
+                    Ok(())
+                }
+                Adaptor::Fail => Err(ConfigError::LockPoisoned),
+            }
+        }
+    }
+
+    #[test]
+    fn set_keeps_the_first_value_for_duplicate_keys() {
+        let source = HashSource::new("test").set("k", "first").set("k", "second");
+        match value_of(&source, "k") {
+            Some(ConfigValue::StrRef(v)) => assert_eq!(v, "first"),
+            other => panic!("unexpected value: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn set_accepts_an_empty_key() {
+        let mut source = HashSource::new("test");
+        {
+            let mut builder = source.prefixed();
+            builder.set("", "root");
+        }
+        match value_of(&source, "") {
+            Some(ConfigValue::StrRef(v)) => assert_eq!(v, "root"),
+            other => panic!("unexpected value: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn nested_keys_are_indexed_and_collectable() {
+        let mut source = HashSource::new("test");
+        {
+            let mut builder = source.prefixed();
+            builder.set("a.b[0].c", 1);
+        }
+        match value_of(&source, "a.b[0].c") {
+            Some(ConfigValue::Int(1)) => {}
+            other => panic!("unexpected value: {:?}", other),
+        }
+
+        let mut cache = CacheString::new();
+        let mut key = cache.new_key();
+        key.push("a");
+        let mut collector = PartialKeyCollector::new();
+        source.collect_keys(&key, &mut collector);
+        assert!(collector.str_key.contains("b"));
+        assert_eq!(collector.int_key, None);
+    }
+
+    #[test]
+    fn collect_keys_with_unknown_prefix_is_empty() {
+        let source = HashSource::new("test").set("a", 1);
+        let mut cache = CacheString::new();
+        let mut key = cache.new_key();
+        key.push("missing");
+        let mut collector = PartialKeyCollector::new();
+        source.collect_keys(&key, &mut collector);
+        assert!(collector.str_key.is_empty());
+        assert_eq!(collector.int_key, None);
+    }
+
+    #[test]
+    fn insert_map_stops_at_the_first_error() {
+        let mut source = HashSource::new("test");
+        {
+            let mut builder = source.prefixed();
+            let result = builder.insert_map(vec![
+                ("a", Adaptor::Insert("1")),
+                ("b", Adaptor::Fail),
+                ("c", Adaptor::Insert("3")),
+            ]);
+            assert!(matches!(result, Err(ConfigError::LockPoisoned)));
+        }
+        assert!(value_of(&source, "a").is_some());
+        assert!(value_of(&source, "b").is_none());
+        assert!(!source.value.contains_key("c"));
+    }
+
+    #[test]
+    fn insert_array_stops_at_the_first_error() {
+        let mut source = HashSource::new("test");
+        {
+            let mut builder = source.prefixed();
+            let result = builder.insert_array(vec![
+                Adaptor::Insert("0"),
+                Adaptor::Fail,
+                Adaptor::Insert("2"),
+            ]);
+            assert!(matches!(result, Err(ConfigError::LockPoisoned)));
+        }
+        assert!(value_of(&source, "[0]").is_some());
+        assert!(value_of(&source, "[1]").is_none());
+        assert!(!source.value.contains_key("[2]"));
+    }
+
+    #[test]
+    fn builder_count_tracks_inserted_values() {
+        let mut source = HashSource::new("test");
+        let mut builder = source.prefixed();
+        builder.set("a", 1);
+        builder.set("b", 2);
+        assert_eq!(builder.count(), 2);
+        builder
+            .insert_map(vec![("c", Adaptor::Insert("3"))])
+            .unwrap();
+        assert_eq!(builder.count(), 3);
+        builder
+            .insert_array(vec![Adaptor::Insert("4"), Adaptor::Insert("5")])
+            .unwrap();
+        assert_eq!(builder.count(), 5);
+    }
+
+    #[test]
+    fn load_skips_keys_without_values() {
+        let mut source = HashSource::new("test");
+        {
+            let mut builder = source.prefixed();
+            builder.push("empty");
+            builder.pop();
+        }
+
+        let mut target = HashSource::new("target");
+        {
+            let mut builder = target.prefixed();
+            source.load(&mut builder).unwrap();
+            assert_eq!(builder.count(), 0);
+        }
+        assert!(value_of(&target, "empty").is_none());
+    }
+
+    #[test]
+    fn get_value_returns_borrowed_string_for_owned_value() {
+        let source = HashSource::new("test").set("s", String::from("owned"));
+        match value_of(&source, "s") {
+            Some(ConfigValue::StrRef(v)) => assert_eq!(v, "owned"),
+            other => panic!("unexpected value: {:?}", other),
+        }
     }
 }

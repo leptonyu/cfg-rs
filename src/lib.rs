@@ -26,20 +26,14 @@ mod test;
 #[macro_use(quickcheck)]
 extern crate quickcheck_macros;
 
-mod cache;
 mod configuration;
-mod derive;
 mod err;
 mod key;
 
 mod prelude;
-pub mod source;
 pub mod unwrap;
 pub mod validate;
-mod value;
 mod value_ref;
-
-use key::PartialKeyCollector;
 
 /// Automatic derive [`FromConfig`] instance.
 ///
@@ -168,28 +162,29 @@ use key::PartialKeyCollector;
 ///
 /// See the [`validate`] module for the helper functions.
 pub use cfg_derive::{ConfigUnwrap, FromConfig};
+pub use configuration::source;
+#[allow(unused_imports)]
+#[cfg(feature = "log")]
+pub use configuration::value::log as _;
+#[allow(unused_imports)]
+#[cfg(feature = "coarsetime")]
+pub use configuration::value::time as _;
+pub use configuration::value::{ByteSize, ConfigValue, FromStrHolder, FromStringValue, FromValue};
 pub use configuration::{
-    ConfigContext, Configuration, ConfigurationBuilder, PredefinedConfigurationBuilder,
+    ConfigContext, Configuration, ConfigurationBuilder, FromConfig, FromConfigWithPrefix,
+    PredefinedConfigurationBuilder,
 };
-pub use derive::FromConfigWithPrefix;
 pub use err::ConfigError;
 pub(crate) use err::ConfigLock;
 pub use key::ConfigKey;
 pub use prelude::*;
 pub use unwrap::ConfigUnwrap;
-#[allow(unused_imports)]
-#[cfg(feature = "log")]
-pub use value::log as _;
-#[allow(unused_imports)]
-#[cfg(feature = "coarsetime")]
-pub use value::time as _;
-pub use value::{ByteSize, ConfigValue, FromStrHolder, FromStringValue, FromValue};
 pub use value_ref::RefValue;
 
 #[doc(hidden)]
-pub use source::cargo::Cargo;
+pub use configuration::source::cargo::Cargo;
 #[doc(hidden)]
-pub use source::file::inline_source_config;
+pub use configuration::source::file::inline_source_config;
 
 use std::sync::*;
 
@@ -221,18 +216,46 @@ pub(crate) mod macros {
         };
     }
 
+    #[macro_export]
+    #[doc(hidden)]
+    macro_rules! impl_cache {
+        ($x:ident) => {
+            thread_local! {
+                static BUF: RefCell<$x> = RefCell::new($x::new());
+            }
+            impl $x {
+                #[inline]
+                #[allow(dead_code)]
+                pub(crate) fn with_key<T, F: FnMut(&mut Self) -> Result<T, ConfigError>>(
+                    f: F,
+                ) -> Result<T, ConfigError> {
+                    BUF.with(move |buf| Self::with_key_buf(buf, f))
+                }
+
+                #[allow(dead_code)]
+                fn with_key_buf<T, F: FnMut(&mut Self) -> Result<T, ConfigError>>(
+                    buf: &RefCell<$x>,
+                    mut f: F,
+                ) -> Result<T, ConfigError> {
+                    let borrow = buf.try_borrow_mut();
+                    let mut a;
+                    let mut b;
+                    let buf = match borrow {
+                        Ok(buf) => {
+                            a = buf;
+                            &mut *a
+                        }
+                        _ => {
+                            b = $x::new();
+                            &mut b
+                        }
+                    };
+                    (f)(buf)
+                }
+            }
+        };
+    }
+
     pub(crate) use cfg_log;
     pub(crate) use impl_default;
-}
-
-/// Generate config instance from configuration.
-///
-/// The most power of this crate is automatically deriving this trait.
-/// Please refer to [Derive FromConfig](./derive.FromConfig.html) for details.
-pub trait FromConfig: Sized {
-    /// Generate config from [`ConfigValue`] under context.
-    fn from_config(
-        context: &mut ConfigContext<'_>,
-        value: Option<ConfigValue<'_>>,
-    ) -> Result<Self, ConfigError>;
 }

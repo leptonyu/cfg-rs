@@ -57,12 +57,9 @@ impl<T: FromConfig + Send + 'static> FromConfig for RefValue<T> {
         context: &mut ConfigContext<'_>,
         value: Option<ConfigValue<'_>>,
     ) -> Result<Self, ConfigError> {
-        if context.ref_value_flag {
-            return Err(ConfigError::RefValueRecursiveError);
-        }
-        context.ref_value_flag = true;
+        context.enter_ref_value()?;
         let v = do_from_config(context, value);
-        context.ref_value_flag = false;
+        context.leave_ref_value();
         if v.is_ok() {
             cfg_log!(
                 log::Level::Debug,
@@ -79,58 +76,14 @@ fn do_from_config<T: FromConfig + Send + 'static>(
     context: &mut ConfigContext<'_>,
     value: Option<ConfigValue<'_>>,
 ) -> Result<RefValue<T>, ConfigError> {
-    let v = RefValue::new(context.current_key(), T::from_config(context, value)?);
-    context.as_refresher().push(v.clone())?;
+    let key = context.current_key();
+    let v = RefValue::new(key.clone(), T::from_config(context, value)?);
+    let registered = v.clone();
+    context.as_refresher().push(move |config| {
+        cfg_log!(log::Level::Debug, "RefValue {} refreshing...", &key);
+        registered.set(config.get(&key)?)
+    })?;
     Ok(v)
-}
-
-trait Ref: Send {
-    fn refresh(&self, config: &Configuration) -> Result<(), ConfigError>;
-}
-
-impl<T: FromConfig + Send> Ref for RefValue<T> {
-    fn refresh(&self, config: &Configuration) -> Result<(), ConfigError> {
-        cfg_log!(log::Level::Debug, "RefValue {} refreshing...", &self.1);
-        self.set(config.get(&self.1)?)
-    }
-}
-
-pub(crate) struct Refresher {
-    max: usize,
-    refs: Mutex<Vec<Box<dyn Ref + Send + 'static>>>,
-}
-
-impl Refresher {
-    pub(crate) fn new() -> Self {
-        Self {
-            max: 1024,
-            refs: Mutex::new(vec![]),
-        }
-    }
-
-    fn push(&self, r: impl Ref + 'static) -> Result<(), ConfigError> {
-        // Use try_lock to avoid re-entrant deadlocks during refresh.
-        // Lock contention is treated as recursive usage; Refresher should be single-threaded.
-        let g = self.refs.try_lock_c()?;
-        if let Some(mut g) = g {
-            if g.len() >= self.max {
-                return Err(ConfigError::TooManyInstances(self.max));
-            }
-            g.push(Box::new(r));
-            Ok(())
-        } else {
-            Err(ConfigError::RefValueRecursiveError)
-        }
-    }
-
-    pub(crate) fn refresh(&self, c: &Configuration) -> Result<(), ConfigError> {
-        let g = self.refs.lock_c()?;
-        let it = g.iter();
-        for i in it {
-            i.refresh(c)?;
-        }
-        Ok(())
-    }
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -138,11 +91,11 @@ impl Refresher {
 mod test {
     use std::sync::Arc;
 
-    use super::{Ref, Refresher};
+    use crate::configuration::HashSource;
     use crate::err::ConfigLock;
     use crate::{
         Mutex,
-        source::{ConfigSource, ConfigSourceBuilder, memory::HashSource},
+        source::{ConfigSource, ConfigSourceBuilder},
         *,
     };
 
@@ -264,26 +217,6 @@ mod test {
         }
     }
 
-    struct DummyRef;
-
-    impl Ref for DummyRef {
-        fn refresh(&self, _: &Configuration) -> Result<(), ConfigError> {
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn refresher_try_lock_conflict_returns_error() {
-        let refresher = Refresher::new();
-        let _guard = refresher.refs.lock_c().unwrap();
-
-        let err = refresher.push(DummyRef).unwrap_err();
-        match err {
-            ConfigError::RefValueRecursiveError => {}
-            _ => panic!("unexpected error: {:?}", err),
-        }
-    }
-
     macro_rules! should_eq_2 {
         ($config:ident: $r:ident.$s:ident. $v:ident = $i:ident) => {
             $s.set($i);
@@ -316,6 +249,40 @@ mod test {
 
         for i in 1..1000 {
             should_eq_2!(config: r.s.v = i);
+        }
+    }
+}
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+mod extra_tests {
+    use super::*;
+    use crate::Configuration;
+
+    #[test]
+    fn cloned_ref_values_share_the_underlying_value() {
+        let config = Configuration::builder().set("k", "5").build().unwrap();
+        let value = config.get::<RefValue<u8>>("k").unwrap();
+        let clone = value.clone();
+
+        assert_eq!(value.get().unwrap(), 5);
+        assert_eq!(clone.get().unwrap(), 5);
+        assert_eq!(value.with(|v| *v + 1).unwrap(), 6);
+    }
+
+    #[test]
+    fn refresher_rejects_more_values_than_the_limit() {
+        let config = Configuration::builder().set("k", "1").build().unwrap();
+
+        for _ in 0..1024 {
+            let value = config.get::<RefValue<u8>>("k").unwrap();
+            assert_eq!(value.get().unwrap(), 1);
+        }
+
+        match config.get::<RefValue<u8>>("k") {
+            Err(ConfigError::TooManyInstances(1024)) => {}
+            Ok(_) => panic!("expected too many ref values"),
+            Err(other) => panic!("unexpected error: {:?}", other),
         }
     }
 }

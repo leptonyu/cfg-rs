@@ -298,3 +298,100 @@ mod test {
         );
     }
 }
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+mod extra_tests {
+    use super::*;
+
+    #[test]
+    fn partial_key_iter_splits_dots_and_brackets() {
+        let items: Vec<PartialKey<'_>> = PartialKeyIter::from("a.0.b[12][3]").collect();
+        assert_eq!(
+            items,
+            vec![
+                PartialKey::Str("a"),
+                PartialKey::Int(0),
+                PartialKey::Str("b"),
+                PartialKey::Int(12),
+                PartialKey::Int(3),
+            ]
+        );
+    }
+
+    #[test]
+    fn partial_key_iter_skips_empty_segments() {
+        let items: Vec<PartialKey<'_>> = PartialKeyIter::from("..a[[]].[].b.").collect();
+        assert_eq!(items, vec![PartialKey::Str("a"), PartialKey::Str("b")]);
+    }
+
+    #[test]
+    fn partial_key_iter_from_index_and_owned_string() {
+        let mut idx = PartialKeyIter::from(7usize);
+        assert_eq!(idx.next(), Some(PartialKey::Int(7)));
+        assert_eq!(idx.next(), None);
+
+        let owned = String::from("x.1");
+        let items: Vec<PartialKey<'_>> = PartialKeyIter::from(&owned).collect();
+        assert_eq!(items, vec![PartialKey::Str("x"), PartialKey::Int(1)]);
+    }
+
+    #[test]
+    fn partial_key_update_string_handles_first_and_nested_segments() {
+        let mut key = String::new();
+        PartialKey::Str("a").update_string(&mut key);
+        assert_eq!(key, "a");
+        PartialKey::Int(0).update_string(&mut key);
+        assert_eq!(key, "a[0]");
+        PartialKey::Str("b").update_string(&mut key);
+        assert_eq!(key, "a[0].b");
+
+        let mut key = String::new();
+        PartialKey::Int(2).update_string(&mut key);
+        assert_eq!(key, "[2]");
+    }
+
+    #[test]
+    fn partial_key_collector_keeps_highest_index() {
+        let mut collector = PartialKeyCollector::new();
+        assert!(collector.str_key.is_empty());
+        assert_eq!(collector.int_key, None);
+
+        collector.insert_int(5);
+        assert_eq!(collector.int_key, Some(6));
+        collector.insert_int(2);
+        assert_eq!(collector.int_key, Some(6));
+        collector.insert_int(9);
+        assert_eq!(collector.int_key, Some(10));
+    }
+
+    #[test]
+    fn cache_key_is_cleared_on_drop() {
+        let mut cache = CacheString::new();
+        {
+            let mut key = cache.new_key();
+            key.push("a.b");
+            assert_eq!(key.to_string(), "a.b");
+        }
+        let mut key = cache.new_key();
+        key.push("c");
+        assert_eq!(key.to_string(), "c");
+    }
+
+    #[test]
+    fn cache_with_key_falls_back_when_already_borrowed() {
+        CacheString::with_key(|cache| {
+            let mut outer = cache.new_key();
+            outer.push("outer");
+            let inner = CacheString::with_key(|cache| {
+                let mut key = cache.new_key();
+                key.push("inner");
+                Ok(key.to_string())
+            })?;
+            assert_eq!(inner, "inner");
+            assert_eq!(outer.to_string(), "outer");
+            Ok(())
+        })
+        .unwrap();
+    }
+}

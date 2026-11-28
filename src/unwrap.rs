@@ -167,3 +167,79 @@ impl ConfigUnwrap for ByteSize {
         self.as_bytes()
     }
 }
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+    use std::collections::{BTreeMap, HashMap};
+    use std::net::SocketAddr;
+
+    fn size(bytes: u64) -> ByteSize {
+        ByteSize::parse(&format!("{}b", bytes)).unwrap()
+    }
+
+    #[test]
+    fn option_unwraps_present_and_absent_values() {
+        let value: Option<u64> = Some(size(3)).into_inner();
+        assert_eq!(value, Some(3));
+
+        let value: Option<u64> = Option::<ByteSize>::None.into_inner();
+        assert_eq!(value, None);
+    }
+
+    #[test]
+    fn vec_unwraps_every_element() {
+        let value: Vec<u64> = vec![size(1), size(2)].into_inner();
+        assert_eq!(value, vec![1, 2]);
+
+        let value: Vec<u64> = Vec::<ByteSize>::new().into_inner();
+        assert!(value.is_empty());
+    }
+
+    #[test]
+    fn result_unwraps_ok_and_keeps_errors() {
+        let value: Result<u64, ConfigError> = Ok(size(4)).into_inner();
+        assert_eq!(value.unwrap(), 4);
+
+        let value: Result<u64, ConfigError> =
+            Err::<ByteSize, _>(ConfigError::LockPoisoned).into_inner();
+        assert!(matches!(value, Err(ConfigError::LockPoisoned)));
+    }
+
+    #[test]
+    fn hash_map_unwraps_values_and_keeps_keys() {
+        let mut map = HashMap::new();
+        map.insert("a".to_string(), size(10));
+        map.insert("b".to_string(), size(20));
+
+        let value: HashMap<String, u64> = map.into_inner();
+        assert_eq!(value.get("a"), Some(&10));
+        assert_eq!(value.get("b"), Some(&20));
+    }
+
+    #[test]
+    fn btree_map_unwraps_values_in_order() {
+        let mut map = BTreeMap::new();
+        map.insert("b".to_string(), size(2));
+        map.insert("a".to_string(), size(1));
+
+        let value: BTreeMap<String, u64> = map.into_inner();
+        let keys: Vec<&String> = value.keys().collect();
+        assert_eq!(keys, vec!["a", "b"]);
+        assert_eq!(value.get("a"), Some(&1));
+    }
+
+    #[test]
+    fn from_str_holder_unwraps_parsed_value() {
+        let addr: SocketAddr = "127.0.0.1:80".parse().unwrap();
+        let value: SocketAddr = FromStrHolder(addr).into_inner();
+        assert_eq!(value, addr);
+    }
+
+    #[test]
+    fn byte_size_unwraps_to_bytes() {
+        let value: u64 = size(2048).into_inner();
+        assert_eq!(value, 2048);
+    }
+}

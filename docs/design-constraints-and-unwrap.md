@@ -14,8 +14,8 @@ later without changing this design. The `one_of` syntax is
 `one_of = ["a", "b"]` / `one_of = "a"`, and `size` bounds are parsed at runtime
 with the shared `ByteSize` grammar rather than duplicated in the macro.
 
-Related code: `cfg-derive/src/lib.rs`, `src/validate.rs`, `src/lib.rs`, `src/value.rs`,
-`src/value_ref.rs`, `src/value/byte.rs`, `docs/design-config-annotation.md`
+Related code: `cfg-derive/src/lib.rs`, `src/validate.rs`, `src/lib.rs`, `src/configuration/value.rs`,
+`src/value_ref.rs`, `src/configuration/value/byte.rs`, `docs/design-config-annotation.md`
 
 Revision history:
 
@@ -778,7 +778,7 @@ feature gates.
 | File | Change |
 | --- | --- |
 | `src/validate.rs` | `ValidateBytes` + `bytes`; `one_of`; `size`; keep existing helpers |
-| `src/value/byte.rs` | `ByteSize::parse`, `as_bytes`; refactor `FromValue` |
+| `src/configuration/value/byte.rs` | `ByteSize::parse`, `as_bytes`; refactor `FromValue` |
 | `cfg-derive/src/lib.rs` | Parse the new rules; struct-level `custom`/`message`; rule text in default messages; compile-time regex check; replace `.unwrap()` in `derive_config_prefix` and update its message |
 | `src/test.rs` | New rule tests, struct-level test, message tests |
 | `README.md` | Rule table and examples |

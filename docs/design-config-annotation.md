@@ -1,7 +1,7 @@
 # Design document: `#[config(desc = ..., sample = ...)]` annotations, full configuration export, and sample completeness checking
 
 Status: **Proposal (Design only, no source code changed)**
-Related code: `cfg-derive/src/lib.rs`, `src/lib.rs`, `src/configuration.rs`
+Related code: `cfg-derive/src/lib.rs`, `src/lib.rs`, `src/configuration/mod.rs`
 
 Revision history:
 

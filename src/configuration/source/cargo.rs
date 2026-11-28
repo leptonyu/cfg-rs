@@ -117,3 +117,33 @@ mod test {
         assert!(cargo.bin.is_none());
     }
 }
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+mod extra_tests {
+    use std::collections::HashMap;
+
+    use crate::test::TestConfigExt;
+
+    use super::*;
+
+    #[test]
+    fn cargo_source_stores_and_loads_values() {
+        let mut cargo = Cargo::new();
+        cargo.set("pkg.name", "cfg-rs");
+        cargo.set("pkg.version", "1.2.3");
+        assert_eq!(cargo.name(), "cargo_env");
+
+        let config = cargo.new_config();
+        assert_eq!(config.get::<String>("pkg.name").unwrap(), "cfg-rs");
+        assert_eq!(config.get::<String>("pkg.version").unwrap(), "1.2.3");
+    }
+
+    #[test]
+    fn default_cargo_source_is_empty() {
+        let config = Cargo::default().new_config();
+        assert_eq!(config.source_names(), vec!["cargo_env"]);
+        let map: HashMap<String, String> = config.get("").unwrap();
+        assert!(map.is_empty());
+    }
+}

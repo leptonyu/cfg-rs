@@ -468,3 +468,131 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod extra_tests {
+    use super::*;
+
+    fn key(name: &'static str) -> impl Fn() -> String {
+        move || name.to_string()
+    }
+
+    #[test]
+    fn validate_range_open_bounds_and_boundaries() {
+        assert!(validate_range(key("v"), &5u8, None, Some(&5u8)).is_ok());
+        assert!(validate_range(key("v"), &5u8, Some(&5u8), None).is_ok());
+        assert!(validate_range(key("v"), &5u8, None, None).is_ok());
+        assert!(validate_range(key("v"), &5u8, None, Some(&4u8)).is_err());
+        assert!(validate_range(key("v"), &3u8, Some(&4u8), None).is_err());
+
+        // `NaN` is not comparable, even when only the maximum is set.
+        let err = validate_range(key("v"), &f64::NAN, None, Some(&1.0f64)).unwrap_err();
+        match err {
+            ConfigError::ConfigParseError(_, message) => {
+                assert!(message.contains("not comparable to max"));
+            }
+            other => panic!("unexpected error: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn validate_length_boundaries_and_unicode_characters() {
+        let s = "éé".to_string();
+        assert_eq!(s.validate_len(), 2);
+        assert!(validate_length(key("s"), &s, Some(2), Some(2)).is_ok());
+        assert!(validate_length(key("s"), &s, Some(3), None).is_err());
+        assert!(validate_length(key("s"), &s, None, Some(1)).is_err());
+        assert!(validate_length(key("s"), &s, None, None).is_ok());
+    }
+
+    #[test]
+    fn validate_bytes_boundaries_and_unicode_encoded_length() {
+        let s = "é".to_string();
+        assert_eq!(s.validate_byte_len(), 2);
+        assert!(validate_bytes(key("s"), &s, Some(2), Some(2)).is_ok());
+        assert!(validate_bytes(key("s"), &s, None, None).is_ok());
+        assert!(validate_bytes(key("s"), &s, Some(3), None).is_err());
+
+        let os = OsString::from("é");
+        assert_eq!(os.validate_byte_len(), 2);
+        assert!(validate_bytes(key("os"), &os, None, Some(2)).is_ok());
+    }
+
+    #[test]
+    fn validate_not_empty_handles_btree_map() {
+        let mut map = BTreeMap::new();
+        map.insert("a", 1);
+        assert!(validate_not_empty(key("map"), &map).is_ok());
+
+        let empty: BTreeMap<&str, u8> = BTreeMap::new();
+        assert!(validate_not_empty(key("map"), &empty).is_err());
+    }
+
+    #[test]
+    fn validate_one_of_rejects_empty_allowed_list() {
+        let err = validate_one_of(key("mode"), "fast", &[]).unwrap_err();
+        match err {
+            ConfigError::ConfigParseError(key_name, message) => {
+                assert_eq!(key_name, "mode");
+                assert!(message.contains("one of"));
+            }
+            other => panic!("unexpected error: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn validate_size_open_bounds_and_invalid_max() {
+        let value = ByteSize::parse("1kb").unwrap();
+        assert!(validate_size(key("size"), &value, None, None).is_ok());
+        assert!(validate_size(key("size"), &value, Some("1kb"), Some("1kb")).is_ok());
+
+        let err = validate_size(key("size"), &value, None, Some("nope")).unwrap_err();
+        match err {
+            ConfigError::ConfigParseError(_, message) => {
+                assert!(message.contains("invalid size bound"));
+            }
+            other => panic!("unexpected error: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn validate_custom_reports_success_and_failure() {
+        let ok = |v: &u8| -> Result<(), String> {
+            if *v > 0 {
+                Ok(())
+            } else {
+                Err("must be positive".to_string())
+            }
+        };
+        assert!(validate_custom(key("n"), &1u8, ok).is_ok());
+
+        let err = validate_custom(key("n"), &0u8, ok).unwrap_err();
+        match err {
+            ConfigError::ConfigParseError(field, message) => {
+                assert_eq!(field, "n");
+                assert_eq!(message, "must be positive");
+            }
+            other => panic!("unexpected error: {:?}", other),
+        }
+    }
+
+    #[cfg(feature = "regex")]
+    #[test]
+    fn validate_regex_matches_and_reports_pattern() {
+        let pattern = regex::Regex::new("^u[a-z]+$").unwrap();
+        assert!(validate_regex(key("user"), &pattern, "user").is_ok());
+
+        let err = validate_regex(key("user"), &pattern, "USER").unwrap_err();
+        match err {
+            ConfigError::ConfigParseError(field, message) => {
+                assert_eq!(field, "user");
+                assert!(
+                    message.contains("^u[a-z]+$"),
+                    "unexpected message: {message}"
+                );
+            }
+            other => panic!("unexpected error: {:?}", other),
+        }
+    }
+}

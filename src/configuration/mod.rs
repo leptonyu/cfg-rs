@@ -2,25 +2,49 @@ use std::{
     any::{Any, type_name},
     borrow::Borrow,
     cell::RefCell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     env::var,
     path::PathBuf,
+    sync::Mutex,
 };
 
 use crate::{
-    FromConfig, FromConfigWithPrefix, PartialKeyCollector,
-    cache::CacheConfigSource,
-    err::ConfigError,
+    err::{ConfigError, ConfigLock},
     impl_cache,
-    key::{CacheString, ConfigKey, PartialKeyIter},
+    key::{CacheString, ConfigKey, PartialKeyCollector, PartialKeyIter},
     macros::{cfg_log, impl_default},
-    source::{
-        ConfigSource, SourceOption, cargo::Cargo, environment::PrefixEnvironment,
-        memory::HashSource, register_by_ext, register_files,
-    },
-    value::ConfigValue,
-    value_ref::Refresher,
 };
+
+use self::source::{
+    ConfigSource, SourceOption,
+    cargo::Cargo,
+    environment::PrefixEnvironment,
+    memory::{ConfigSourceBuilder, HashValue},
+    register_by_ext, register_files,
+};
+use self::value::ConfigValue;
+use cfg_derive::FromConfig;
+
+pub mod source;
+pub(crate) mod value;
+
+/// Generate config instance from configuration.
+///
+/// The most power of this crate is automatically deriving this trait.
+/// Please refer to [Derive FromConfig](macro@crate::FromConfig) for details.
+pub trait FromConfig: Sized {
+    /// Generate config from [`ConfigValue`] under context.
+    fn from_config(
+        context: &mut ConfigContext<'_>,
+        value: Option<ConfigValue<'_>>,
+    ) -> Result<Self, ConfigError>;
+}
+
+/// Config with prefix. This trait is auto derived by [FromConfig](macro@crate::FromConfig).
+pub trait FromConfigWithPrefix: FromConfig {
+    /// Predefined key of config, so you don't have to provide it.
+    fn prefix() -> &'static str;
+}
 
 /// Configuration Context.
 ///
@@ -30,6 +54,7 @@ use crate::{
 pub struct ConfigContext<'a> {
     key: ConfigKey<'a>,
     source: &'a HashSource,
+    refs: &'a Refresher,
     pub(crate) ref_value_flag: bool,
 }
 
@@ -54,23 +79,26 @@ impl CacheValue {
 
 impl_cache!(CacheValue);
 
-impl HashSource {
-    pub(crate) fn new_context<'a>(&'a self, cache: &'a mut CacheString) -> ConfigContext<'a> {
-        ConfigContext {
-            key: cache.new_key(),
-            source: self,
-            ref_value_flag: false,
-        }
-    }
-}
-
 impl<'a> ConfigContext<'a> {
     pub(crate) fn as_refresher(&self) -> &Refresher {
-        &self.source.refs
+        self.refs
+    }
+
+    pub(crate) fn enter_ref_value(&mut self) -> Result<(), ConfigError> {
+        if self.ref_value_flag {
+            return Err(ConfigError::RefValueRecursiveError);
+        }
+        self.ref_value_flag = true;
+        Ok(())
+    }
+
+    pub(crate) fn leave_ref_value(&mut self) {
+        self.ref_value_flag = false;
     }
 
     fn parse_placeholder(
         source: &'a HashSource,
+        refs: &'a Refresher,
         current_key: &ConfigKey<'_>,
         val: &str,
         history: &mut HashSet<String>,
@@ -122,9 +150,13 @@ impl<'a> ConfigContext<'a> {
                             return Err(ConfigError::ConfigRecursiveError(current_key.to_string()));
                         }
                         let v = match CacheString::with_key_place(|cache| {
-                            source
-                                .new_context(cache)
-                                .do_parse_config::<String, &str>(key, None, history)
+                            ConfigContext {
+                                key: cache.new_key(),
+                                source,
+                                refs,
+                                ref_value_flag: false,
+                            }
+                            .do_parse_config::<String, &str>(key, None, history)
                         }) {
                             Err(ConfigError::ConfigNotFound(v)) => match def {
                                 Some(v) => v.to_owned(),
@@ -166,19 +198,19 @@ impl<'a> ConfigContext<'a> {
         let mark = self.key.push(partial_key);
         let value = match self.source.get_value(&self.key).or(default_value) {
             Some(ConfigValue::StrRef(s)) => {
-                match Self::parse_placeholder(self.source, &self.key, s, history)? {
+                match Self::parse_placeholder(self.source, self.refs, &self.key, s, history)? {
                     (true, _) => Some(ConfigValue::StrRef(s)),
                     (false, v) => v,
                 }
             }
             Some(ConfigValue::Str(s)) => {
-                match Self::parse_placeholder(self.source, &self.key, &s, history)? {
+                match Self::parse_placeholder(self.source, self.refs, &self.key, &s, history)? {
                     (true, _) => Some(ConfigValue::Str(s)),
                     (_, v) => v,
                 }
             }
             #[cfg(feature = "rand")]
-            Some(ConfigValue::Rand(s)) => Some(s.normalize()),
+            Some(ConfigValue::Rand(s)) => Some(source::random::normalize(s)),
             v => v,
         };
 
@@ -240,6 +272,177 @@ impl<'a> ConfigContext<'a> {
     }
 }
 
+/// In-memory configuration source used by [`Configuration`].
+#[doc(hidden)]
+#[allow(missing_debug_implementations, unreachable_pub)]
+pub struct HashSource {
+    pub(crate) value: HashMap<String, HashValue>,
+    name: String,
+}
+
+impl ConfigSource for HashSource {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn load(&self, builder: &mut ConfigSourceBuilder<'_>) -> Result<(), ConfigError> {
+        for (k, v) in &self.value {
+            if let Some(v) = &v.value {
+                builder.set(k, v.clone_static());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl HashSource {
+    pub(crate) fn new<K: Into<String>>(name: K) -> Self {
+        Self {
+            value: HashMap::new(),
+            name: name.into(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn prefixed(&mut self) -> ConfigSourceBuilder<'_> {
+        ConfigSourceBuilder::new(&mut self.value)
+    }
+
+    pub(crate) fn get_value(&self, key: &ConfigKey<'_>) -> Option<ConfigValue<'_>> {
+        let key = key.as_str();
+        self.value
+            .get(key)
+            .and_then(|f| f.value.as_ref())
+            .map(|v| match v {
+                ConfigValue::StrRef(v) => ConfigValue::StrRef(v),
+                ConfigValue::Str(v) => ConfigValue::StrRef(v),
+                ConfigValue::Int(v) => ConfigValue::Int(*v),
+                ConfigValue::Float(v) => ConfigValue::Float(*v),
+                ConfigValue::Bool(v) => ConfigValue::Bool(*v),
+                #[cfg(feature = "rand")]
+                ConfigValue::Rand(v) => ConfigValue::Rand(*v),
+            })
+    }
+
+    pub(crate) fn collect_keys<'a>(
+        &'a self,
+        prefix: &ConfigKey<'_>,
+        sub: &mut PartialKeyCollector<'a>,
+    ) {
+        if let Some(v) = self.value.get(prefix.as_str()) {
+            for k in v.sub_str.iter() {
+                sub.str_key.insert(k.as_str());
+            }
+            if let Some(i) = v.sub_int {
+                sub.insert_int(i);
+            }
+        }
+    }
+
+    pub(crate) fn set<K: Borrow<str>, V: Into<ConfigValue<'static>>>(mut self, k: K, v: V) -> Self {
+        let mut c = self.prefixed();
+        c.set(k.borrow(), v);
+        self
+    }
+
+    pub(crate) fn replace_values(&mut self, mut other: HashSource) {
+        self.value = std::mem::take(&mut other.value);
+    }
+}
+
+/// Cacheable source.
+pub(crate) struct CacheConfigSource<L: ConfigSource> {
+    cache: Mutex<(Option<HashSource>, bool)>,
+    origin: L,
+}
+
+impl<L: ConfigSource> CacheConfigSource<L> {
+    pub(crate) fn new(origin: L) -> Self {
+        Self {
+            cache: Mutex::new((None, false)),
+            origin,
+        }
+    }
+}
+
+impl<L: ConfigSource> ConfigSource for CacheConfigSource<L> {
+    fn name(&self) -> &str {
+        self.origin.name()
+    }
+
+    fn load(&self, builder: &mut ConfigSourceBuilder<'_>) -> Result<(), ConfigError> {
+        let mut g = self.cache.lock_c()?;
+        let _c = builder.count();
+        if g.1 || g.0.is_none() {
+            let mut source = HashSource::new(format!("cache:{}", self.origin.name()));
+            self.origin.load(&mut source.prefixed())?;
+            *g = (Some(source), false);
+        }
+        let v = g.0.as_ref().expect("NP").load(builder);
+        cfg_log!(
+            builder.count() > _c =>
+            log::Level::Info,
+            "Config source {} loaded.",
+            self.name()
+        );
+        v
+    }
+
+    fn allow_refresh(&self) -> bool {
+        self.origin.allow_refresh()
+    }
+
+    fn refreshable(&self) -> Result<bool, ConfigError> {
+        if !self.allow_refresh() {
+            return Ok(false);
+        }
+        let flag = self.origin.refreshable()?;
+        self.cache.lock_c()?.1 = flag;
+        Ok(flag)
+    }
+}
+
+pub(crate) struct Refresher {
+    max: usize,
+    #[allow(clippy::type_complexity)]
+    refs: Mutex<Vec<Box<dyn Fn(&Configuration) -> Result<(), ConfigError> + Send + 'static>>>,
+}
+
+impl Refresher {
+    pub(crate) fn new() -> Self {
+        Self {
+            max: 1024,
+            refs: Mutex::new(vec![]),
+        }
+    }
+
+    pub(crate) fn push(
+        &self,
+        refresh: impl Fn(&Configuration) -> Result<(), ConfigError> + Send + 'static,
+    ) -> Result<(), ConfigError> {
+        // Use try_lock to avoid re-entrant deadlocks during refresh.
+        // Lock contention is treated as recursive usage; Refresher should be single-threaded.
+        let g = self.refs.try_lock_c()?;
+        if let Some(mut g) = g {
+            if g.len() >= self.max {
+                return Err(ConfigError::TooManyInstances(self.max));
+            }
+            g.push(Box::new(refresh));
+            Ok(())
+        } else {
+            Err(ConfigError::RefValueRecursiveError)
+        }
+    }
+
+    pub(crate) fn refresh(&self, c: &Configuration) -> Result<(), ConfigError> {
+        let g = self.refs.lock_c()?;
+        for refresh in g.iter() {
+            refresh(c)?;
+        }
+        Ok(())
+    }
+}
+
 /// Configuration Instance, See [Examples](https://github.com/leptonyu/cfg-rs/tree/main/examples),
 /// [How to Initialize Configuration](index.html#how-to-initialize-configuration) for details.
 ///
@@ -249,6 +452,7 @@ impl<'a> ConfigContext<'a> {
 pub struct Configuration {
     pub(crate) source: HashSource,
     max: usize,
+    refs: Refresher,
     loaders: Vec<Box<dyn ConfigSource + Send + 'static>>,
 }
 
@@ -264,6 +468,7 @@ impl Configuration {
         Self {
             source: HashSource::new("configuration"),
             max: 64,
+            refs: Refresher::new(),
             loaders: vec![],
         }
     }
@@ -363,7 +568,7 @@ impl Configuration {
         note = "use `Configuration::builder().random()` instead"
     )]
     pub fn register_random(self) -> Result<Self, ConfigError> {
-        self.add_source(crate::source::random::Random)
+        self.add_source(source::random::Random)
     }
 
     /// Register customized source, see [How to Initialize Configuration](index.html#how-to-initialize-configuration),
@@ -417,7 +622,7 @@ impl Configuration {
             for i in self.loaders.iter() {
                 i.load(c)?;
             }
-            self.source.refs.refresh(&s)?;
+            self.refs.refresh(&s)?;
             cfg_log!(log::Level::Info, "Configuration refreshed");
         }
         Ok((refreshed, s))
@@ -432,7 +637,7 @@ impl Configuration {
     pub fn refresh(&mut self) -> Result<bool, ConfigError> {
         let (x, c) = self.reload()?;
         if x {
-            self.source.value = c.source.value;
+            self.source.replace_values(c.source);
         }
         Ok(x)
     }
@@ -449,9 +654,18 @@ impl Configuration {
     #[inline]
     pub fn get<T: FromConfig>(&self, key: &str) -> Result<T, ConfigError> {
         CacheString::with_key(|cache| {
-            let mut context = self.source.new_context(cache);
+            let mut context = self.new_context(cache);
             context.parse_config(key, None)
         })
+    }
+
+    pub(crate) fn new_context<'a>(&'a self, cache: &'a mut CacheString) -> ConfigContext<'a> {
+        ConfigContext {
+            key: cache.new_key(),
+            source: &self.source,
+            refs: &self.refs,
+            ref_value_flag: false,
+        }
     }
 
     /// Get config from configuration by key, otherwise return default. See [`ConfigKey`] for the key's pattern details.
@@ -463,7 +677,7 @@ impl Configuration {
         Ok(self.get::<Option<T>>(key)?.unwrap_or(def))
     }
 
-    /// Get config with predefined key, which is automatically derived by [FromConfig](./derive.FromConfig.html#struct-annotation-attribute).
+    /// Get config with predefined key, which is automatically derived by [FromConfig](macro@crate::FromConfig).
     #[inline]
     pub fn get_predefined<T: FromConfigWithPrefix>(&self) -> Result<T, ConfigError> {
         self.get(T::prefix())
@@ -597,7 +811,7 @@ impl ConfigurationBuilder {
     #[cfg(feature = "rand")]
     #[cfg_attr(docsrs, doc(cfg(feature = "rand")))]
     pub fn random(self) -> Self {
-        self.apply_source(|config| config.add_source(crate::source::random::Random))
+        self.apply_source(|config| config.add_source(source::random::Random))
     }
 
     /// Finish the builder and return the resulting [`Configuration`].
@@ -718,7 +932,7 @@ impl PredefinedConfigurationBuilder {
         // Layer 2, random
         #[cfg(feature = "rand")]
         if option.random.enabled {
-            config = config.add_source(crate::source::random::Random)?;
+            config = config.add_source(source::random::Random)?;
         }
 
         // Layer 3, environment.
@@ -1038,9 +1252,11 @@ mod test {
             .set("app.dir", "/tmp")
             .set("app.profile", "dev");
 
+        let refs = Refresher::new();
         let app_cfg = ConfigContext {
             key: CacheString::new().new_key(),
             source: &src,
+            refs: &refs,
             ref_value_flag: false,
         }
         .parse_config::<AppConfig>("app", None)
@@ -1052,9 +1268,11 @@ mod test {
 
         // Test default values
         let src2 = HashSource::new("test");
+        let refs2 = Refresher::new();
         let app_cfg = ConfigContext {
             key: CacheString::new().new_key(),
             source: &src2,
+            refs: &refs2,
             ref_value_flag: false,
         }
         .parse_config::<AppConfig>("app", None)
@@ -1113,5 +1331,563 @@ mod builder_test {
         }
 
         assert!(Configuration::builder().optional_file(path).build().is_ok());
+    }
+}
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+mod extra_tests {
+    use super::*;
+
+    struct KeySpy(String);
+
+    impl FromConfig for KeySpy {
+        fn from_config(
+            context: &mut ConfigContext<'_>,
+            _: Option<ConfigValue<'_>>,
+        ) -> Result<Self, ConfigError> {
+            Ok(KeySpy(context.current_key()))
+        }
+    }
+
+    #[test]
+    fn placeholder_edge_cases() {
+        let config = Configuration::builder()
+            .set("a", "A")
+            .set("unterminated", "${a")
+            .set("stray_close", "a}")
+            .set("extra_close", "${a}}")
+            .set("escaped", "\\${a\\}")
+            .set("escaped_backslash", "\\\\")
+            .set("empty_key", "${}")
+            .set("colon_default", "${missing:b:c}")
+            .set("nested_default", "${missing:${missing2:fallback}}")
+            .set("literal", "${a}suffix")
+            .build()
+            .unwrap();
+
+        assert_eq!(config.get::<String>("a").unwrap(), "A");
+        assert!(matches!(
+            config.get::<String>("unterminated"),
+            Err(ConfigError::ConfigParseError(_, _))
+        ));
+        assert!(matches!(
+            config.get::<String>("stray_close"),
+            Err(ConfigError::ConfigParseError(_, _))
+        ));
+        assert!(matches!(
+            config.get::<String>("extra_close"),
+            Err(ConfigError::ConfigParseError(_, _))
+        ));
+        assert!(config.get::<String>("empty_key").is_err());
+        assert_eq!(config.get::<String>("escaped").unwrap(), "${a}");
+        assert_eq!(config.get::<String>("escaped_backslash").unwrap(), "\\");
+        assert_eq!(config.get::<String>("colon_default").unwrap(), "b:c");
+        assert_eq!(config.get::<String>("nested_default").unwrap(), "fallback");
+        assert_eq!(config.get::<String>("literal").unwrap(), "Asuffix");
+    }
+
+    #[test]
+    fn owned_string_values_support_placeholders() {
+        let config = Configuration::builder()
+            .set("base", String::from("root"))
+            .set("derived", String::from("${base}/path"))
+            .set("plain", String::from("text"))
+            .build()
+            .unwrap();
+
+        assert_eq!(config.get::<String>("derived").unwrap(), "root/path");
+        assert_eq!(config.get::<String>("plain").unwrap(), "text");
+    }
+
+    #[test]
+    fn placeholder_cycles_are_detected() {
+        let config = Configuration::builder()
+            .set("self_ref", "${self_ref}")
+            .set("x", "${y}")
+            .set("y", "${x}")
+            .build()
+            .unwrap();
+
+        assert!(matches!(
+            config.get::<String>("self_ref"),
+            Err(ConfigError::ConfigRecursiveError(_))
+        ));
+        assert!(matches!(
+            config.get::<String>("x"),
+            Err(ConfigError::ConfigRecursiveError(_))
+        ));
+    }
+
+    #[test]
+    fn parse_config_prefers_source_values_over_defaults() {
+        let source = HashSource::new("test").set("key", 1);
+        let refs = Refresher::new();
+        let mut cache = CacheString::new();
+        let mut context = ConfigContext {
+            key: cache.new_key(),
+            source: &source,
+            refs: &refs,
+            ref_value_flag: false,
+        };
+
+        assert_eq!(
+            context
+                .parse_config::<u8>("key", Some(ConfigValue::Int(9)))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            context
+                .parse_config::<u8>("missing", Some(ConfigValue::Int(9)))
+                .unwrap(),
+            9
+        );
+        assert_eq!(context.current_key(), "");
+    }
+
+    #[test]
+    fn get_reports_type_mismatch_and_missing_keys() {
+        let config = Configuration::builder().set("n", 1).build().unwrap();
+
+        match config.get::<bool>("n") {
+            Err(ConfigError::ConfigTypeMismatch(key, actual, expected)) => {
+                assert_eq!(key, "n");
+                assert_eq!(actual, "Integer");
+                assert_eq!(expected, "bool");
+            }
+            other => panic!("unexpected result: {:?}", other),
+        }
+
+        match config.get::<u8>("missing") {
+            Err(ConfigError::ConfigNotFound(key)) => assert_eq!(key, "missing"),
+            other => panic!("unexpected result: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn get_or_falls_back_for_missing_and_empty_values() {
+        let config = Configuration::builder()
+            .set("present", "5")
+            .set("empty", "")
+            .set("invalid", "abc")
+            .build()
+            .unwrap();
+
+        assert_eq!(config.get_or("missing", 7u8).unwrap(), 7);
+        assert_eq!(config.get_or("empty", 7u8).unwrap(), 7);
+        assert_eq!(config.get_or("present", 7u8).unwrap(), 5);
+        assert!(config.get_or("invalid", 7u8).is_err());
+    }
+
+    #[test]
+    fn current_key_reports_the_key_being_parsed() {
+        let config = Configuration::builder().set("a.b", "x").build().unwrap();
+        let spy: KeySpy = config.get("a.b").unwrap();
+        assert_eq!(spy.0, "a.b");
+    }
+
+    #[test]
+    fn nested_keys_are_normalized() {
+        let config = Configuration::builder().set("a.b.c", "5").build().unwrap();
+        assert_eq!(config.get::<u8>("a.b.c").unwrap(), 5);
+        assert_eq!(config.get::<u8>("a[b].c").unwrap(), 5);
+        match config.get::<u8>("a.b.missing") {
+            Err(ConfigError::ConfigNotFound(key)) => assert_eq!(key, "a.b.missing"),
+            other => panic!("unexpected result: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn builder_values_are_first_write_wins() {
+        let config = Configuration::builder()
+            .set("k", "first")
+            .set("k", "second")
+            .build()
+            .unwrap();
+        assert_eq!(config.get::<String>("k").unwrap(), "first");
+    }
+
+    #[test]
+    fn source_limit_is_enforced() {
+        let mut builder = Configuration::builder();
+        for i in 0..64 {
+            builder = builder.source(HashSource::new(format!("s{i}")));
+        }
+        let config = builder.build().unwrap();
+        assert_eq!(config.source_names().len(), 64);
+
+        let mut builder = Configuration::builder();
+        for i in 0..65 {
+            builder = builder.source(HashSource::new(format!("s{i}")));
+        }
+        match builder.build() {
+            Err(ConfigError::TooManyInstances(64)) => {}
+            Ok(_) => panic!("expected too many instances"),
+            Err(other) => panic!("unexpected error: {:?}", other),
+        }
+    }
+
+    #[cfg(feature = "toml")]
+    #[test]
+    fn builder_keeps_the_first_error() {
+        let path = "target/__cfg_rs_first_error.toml";
+        let _ = std::fs::remove_file(path);
+        let result = Configuration::builder()
+            .file(path)
+            .set("k", "v")
+            .source(HashSource::new("late"))
+            .build();
+        match result {
+            Err(ConfigError::ConfigFileNotExists(missing)) => {
+                assert_eq!(missing.as_path(), std::path::Path::new(path));
+            }
+            Ok(_) => panic!("expected a missing file error"),
+            Err(other) => panic!("unexpected error: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn source_names_follow_registration_order() {
+        let empty = Configuration::new();
+        assert!(empty.source_names().is_empty());
+
+        let config = Configuration::builder()
+            .source(HashSource::new("one"))
+            .source(HashSource::new("two"))
+            .build()
+            .unwrap();
+        assert_eq!(config.source_names(), vec!["one", "two"]);
+
+        let default = Configuration::default();
+        assert!(default.source_names().is_empty());
+    }
+
+    #[test]
+    fn builder_env_registers_prefixed_variables() {
+        unsafe { std::env::set_var("CFGRSCONFBUILDER_PORT", "8080") };
+        let config = Configuration::builder()
+            .env("cfgrsconfbuilder")
+            .build()
+            .unwrap();
+        assert_eq!(config.get::<u16>("port").unwrap(), 8080);
+    }
+
+    #[cfg(feature = "rand")]
+    #[test]
+    fn builder_random_registers_the_random_source() {
+        let config = Configuration::builder().random().build().unwrap();
+        assert!(config.get::<u8>("random.u8").is_ok());
+        assert_eq!(config.source_names(), vec!["random_generator"]);
+    }
+
+    #[allow(deprecated)]
+    #[test]
+    fn deprecated_register_source_and_prefix_env_still_work() {
+        unsafe { std::env::set_var("CFGRSDEPRECATED_KEY", "v") };
+
+        let config = Configuration::new()
+            .register_source(HashSource::new("custom").set("k", "custom"))
+            .unwrap()
+            .register_prefix_env("cfgrsdeprecated")
+            .unwrap();
+        assert_eq!(config.get::<String>("k").unwrap(), "custom");
+        assert_eq!(config.get::<String>("key").unwrap(), "v");
+    }
+
+    #[cfg(feature = "toml")]
+    #[allow(deprecated)]
+    #[test]
+    fn deprecated_register_file_loads_configuration() {
+        let path = "target/__cfg_rs_deprecated_register.toml";
+        std::fs::write(path, "k = \"v\"\n").unwrap();
+        let config = Configuration::new().register_file(path, true).unwrap();
+        assert_eq!(config.get::<String>("k").unwrap(), "v");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(feature = "rand")]
+    #[allow(deprecated)]
+    #[test]
+    fn deprecated_register_random_adds_the_source() {
+        let config = Configuration::new().register_random().unwrap();
+        assert_eq!(config.source_names(), vec!["random_generator"]);
+        assert!(config.get::<u8>("random.u8").is_ok());
+    }
+
+    #[cfg(feature = "toml")]
+    #[test]
+    fn predefined_profile_file_overrides_the_base_file() {
+        let dir = "target/predefined_layering";
+        std::fs::create_dir_all(dir).unwrap();
+        let base = format!("{dir}/app.toml");
+        let profile = format!("{dir}/app-dev.toml");
+        std::fs::write(&base, "hello = \"base\"\n").unwrap();
+        std::fs::write(&profile, "hello = \"profile\"\n").unwrap();
+
+        let config = Configuration::with_predefined_builder()
+            .set_dir(dir)
+            .set_name("app")
+            .set_profile("dev")
+            .set_prefix_env("CFGRSPREDEF")
+            .init()
+            .unwrap();
+
+        assert_eq!(config.get::<String>("hello").unwrap(), "profile");
+        assert_eq!(config.get::<String>("app.name").unwrap(), "app");
+        assert_eq!(config.get::<String>("app.profile").unwrap(), "dev");
+        assert_eq!(config.get::<String>("app.dir").unwrap(), dir);
+
+        std::fs::remove_file(base).unwrap();
+        std::fs::remove_file(profile).unwrap();
+    }
+}
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+mod derive_test {
+    use super::*;
+    use crate::test::TestConfigExt;
+    #[derive(FromConfig, Debug, PartialEq, Eq)]
+    #[config(prefix = "app", crate = "crate")]
+    pub(crate) struct ConfigObject {
+        hello: String,
+        option: Option<String>,
+        list: Vec<String>,
+        count: u8,
+        #[config(name = "count")]
+        count_rename: u8,
+        #[config(default = 3)]
+        def: u8,
+    }
+
+    #[test]
+    fn derive_test() {
+        let config = HashSource::new("test")
+            .set("app.hello", "world")
+            .set("app.count", "1")
+            .set("app.count_rename", "2")
+            .new_config();
+        let object: ConfigObject = config.get("app").unwrap();
+        assert_eq!("world", object.hello);
+        assert_eq!(None, object.option);
+        let v: Vec<String> = vec![];
+        assert_eq!(v, object.list);
+        assert_eq!(1, object.count);
+        assert_eq!(1, object.count_rename);
+        assert_eq!(3, object.def);
+        let object2: ConfigObject = config.get_predefined().unwrap();
+        assert_eq!(object, object2);
+    }
+}
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+mod cache_tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering},
+    };
+
+    use super::*;
+
+    struct TestSource {
+        loads: Arc<AtomicUsize>,
+        refresh_flag: Arc<AtomicBool>,
+        value: Arc<AtomicI64>,
+        allow_refresh: bool,
+        fail_load: bool,
+        fail_refreshable: bool,
+    }
+
+    impl TestSource {
+        fn new() -> (Self, Arc<AtomicUsize>, Arc<AtomicBool>, Arc<AtomicI64>) {
+            let loads = Arc::new(AtomicUsize::new(0));
+            let refresh_flag = Arc::new(AtomicBool::new(false));
+            let value = Arc::new(AtomicI64::new(1));
+            (
+                Self {
+                    loads: loads.clone(),
+                    refresh_flag: refresh_flag.clone(),
+                    value: value.clone(),
+                    allow_refresh: true,
+                    fail_load: false,
+                    fail_refreshable: false,
+                },
+                loads,
+                refresh_flag,
+                value,
+            )
+        }
+    }
+
+    impl ConfigSource for TestSource {
+        fn name(&self) -> &str {
+            "origin"
+        }
+
+        fn load(&self, builder: &mut ConfigSourceBuilder<'_>) -> Result<(), ConfigError> {
+            self.loads.fetch_add(1, Ordering::SeqCst);
+            if self.fail_load {
+                return Err(ConfigError::ConfigParseError(
+                    "origin".to_string(),
+                    "load failed".to_string(),
+                ));
+            }
+            builder.set("key", self.value.load(Ordering::SeqCst));
+            Ok(())
+        }
+
+        fn allow_refresh(&self) -> bool {
+            self.allow_refresh
+        }
+
+        fn refreshable(&self) -> Result<bool, ConfigError> {
+            if self.fail_refreshable {
+                return Err(ConfigError::ConfigParseError(
+                    "origin".to_string(),
+                    "refresh failed".to_string(),
+                ));
+            }
+            Ok(self.refresh_flag.swap(false, Ordering::SeqCst))
+        }
+    }
+
+    fn value_of<'a>(source: &'a HashSource, key: &str) -> Option<ConfigValue<'a>> {
+        let mut cache = CacheString::new();
+        let mut cache_key = cache.new_key();
+        cache_key.push(key);
+        source.get_value(&cache_key)
+    }
+
+    fn load_into(source: &CacheConfigSource<TestSource>) -> HashSource {
+        let mut target = HashSource::new("target");
+        {
+            let mut builder = target.prefixed();
+            source.load(&mut builder).unwrap();
+        }
+        target
+    }
+
+    #[test]
+    fn load_caches_origin_between_calls() {
+        let (origin, loads, _, _) = TestSource::new();
+        let source = CacheConfigSource::new(origin);
+
+        let first = load_into(&source);
+        let second = load_into(&source);
+
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+        for target in [&first, &second] {
+            match value_of(target, "key") {
+                Some(ConfigValue::Int(1)) => {}
+                other => panic!("unexpected value: {:?}", other),
+            }
+        }
+        assert_eq!(source.name(), "origin");
+    }
+
+    #[test]
+    fn refreshable_is_false_when_origin_disallows_refresh() {
+        let (mut origin, _, refresh_flag, _) = TestSource::new();
+        origin.allow_refresh = false;
+        let source = CacheConfigSource::new(origin);
+
+        refresh_flag.store(true, Ordering::SeqCst);
+        assert!(!source.refreshable().unwrap());
+        // The flag must stay untouched: the origin is never consulted.
+        assert!(refresh_flag.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn refreshable_marks_cache_for_a_single_reload() {
+        let (origin, loads, refresh_flag, value) = TestSource::new();
+        let source = CacheConfigSource::new(origin);
+
+        load_into(&source);
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+        assert!(!source.refreshable().unwrap());
+        load_into(&source);
+        assert_eq!(loads.load(Ordering::SeqCst), 1, "cached load");
+
+        value.store(2, Ordering::SeqCst);
+        refresh_flag.store(true, Ordering::SeqCst);
+        assert!(source.refreshable().unwrap());
+
+        let reloaded = load_into(&source);
+        assert_eq!(loads.load(Ordering::SeqCst), 2, "refresh reloads origin");
+        match value_of(&reloaded, "key") {
+            Some(ConfigValue::Int(2)) => {}
+            other => panic!("unexpected value: {:?}", other),
+        }
+
+        refresh_flag.store(false, Ordering::SeqCst);
+        load_into(&source);
+        assert_eq!(loads.load(Ordering::SeqCst), 2, "cache is reused again");
+    }
+
+    #[test]
+    fn refreshable_error_is_propagated() {
+        let (mut origin, loads, _, _) = TestSource::new();
+        origin.fail_refreshable = true;
+        let source = CacheConfigSource::new(origin);
+
+        match source.refreshable() {
+            Err(ConfigError::ConfigParseError(key, message)) => {
+                assert_eq!(key, "origin");
+                assert_eq!(message, "refresh failed");
+            }
+            other => panic!("unexpected result: {:?}", other),
+        }
+        assert_eq!(loads.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn load_error_is_propagated_and_not_cached() {
+        let (mut origin, loads, _, _) = TestSource::new();
+        origin.fail_load = true;
+        let source = CacheConfigSource::new(origin);
+
+        for _ in 0..2 {
+            let mut target = HashSource::new("target");
+            let mut builder = target.prefixed();
+            match source.load(&mut builder) {
+                Err(ConfigError::ConfigParseError(key, _)) => assert_eq!(key, "origin"),
+                other => panic!("unexpected result: {:?}", other),
+            }
+        }
+        assert_eq!(loads.load(Ordering::SeqCst), 2, "failed loads are retried");
+    }
+
+    #[test]
+    fn load_reports_new_values_to_builder_count() {
+        let (origin, _, _, _) = TestSource::new();
+        let source = CacheConfigSource::new(origin);
+
+        let mut target = HashSource::new("target");
+        let mut builder = target.prefixed();
+        source.load(&mut builder).unwrap();
+        assert_eq!(builder.count(), 1);
+        source.load(&mut builder).unwrap();
+        assert_eq!(builder.count(), 2, "cached loads still insert values");
+    }
+}
+
+#[cfg_attr(coverage_nightly, coverage(off))]
+#[cfg(test)]
+mod refresher_tests {
+    use super::*;
+    use crate::err::ConfigLock;
+
+    #[test]
+    fn refresher_try_lock_conflict_returns_error() {
+        let refresher = Refresher::new();
+        let _guard = refresher.refs.lock_c().unwrap();
+
+        let err = refresher.push(|_: &Configuration| Ok(())).unwrap_err();
+        match err {
+            ConfigError::RefValueRecursiveError => {}
+            other => panic!("unexpected error: {:?}", other),
+        }
     }
 }
