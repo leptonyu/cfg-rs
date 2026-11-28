@@ -1,3 +1,4 @@
+use crate::key::CacheString;
 use crate::macros::cfg_log;
 use crate::sys::{Arc, Mutex};
 use crate::*;
@@ -81,9 +82,12 @@ fn do_from_config<T: FromConfig + Send + 'static>(
     let key = context.current_key();
     let v = RefValue::new(key.clone(), T::from_config(context, value)?);
     let registered = v.clone();
-    context.as_refresher().push(move |config| {
+    context.as_refresher().push(move |source, refs| {
         cfg_log!(log::Level::Debug, "RefValue {} refreshing...", &key);
-        registered.set(config.get(&key)?)
+        CacheString::with_key(|cache| {
+            let mut context = ConfigContext::new(cache.new_key(), source, refs);
+            registered.set(context.parse_config(&key, None)?)
+        })
     })?;
     Ok(v)
 }
