@@ -1,4 +1,15 @@
 //! Auto derive `FromConfig` and `ConfigUnwrap`.
+//!
+//! This crate implements the derive macros re-exported by
+//! [`cfg-rs`](https://crates.io/crates/cfg-rs). Depend on `cfg-rs` and use the
+//! re-exported macros; the full attribute reference and runnable examples live
+//! in the [`FromConfig`](https://docs.rs/cfg-rs/latest/cfg_rs/derive.FromConfig.html)
+//! documentation there.
+//!
+//! The derive generates calls to runtime helpers, so the `cfg-derive` version
+//! must match the `cfg-rs` version. `cfg-rs` pins the matching derive version,
+//! so a consumer only needs to upgrade both crates together when depending on
+//! `cfg-derive` directly.
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(
     anonymous_parameters,
@@ -25,7 +36,15 @@ use syn::parse::ParseStream;
 use syn::spanned::Spanned;
 use syn::*;
 
-#[allow(missing_docs)]
+/// Derive `FromConfig` for a struct.
+///
+/// The generated implementation reads the struct's keys from the current
+/// configuration context, applies `#[validate(...)]` rules, and reports strict
+/// mode findings through the context helpers added in `cfg-rs` 1.2.
+///
+/// The attribute reference and examples are in the
+/// [`cfg-rs` `FromConfig`](https://docs.rs/cfg-rs/latest/cfg_rs/derive.FromConfig.html)
+/// documentation.
 #[proc_macro_derive(FromConfig, attributes(config, validate))]
 pub fn derive_config(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let input: DeriveInput = parse_macro_input!(input as DeriveInput);
@@ -69,7 +88,6 @@ fn derive_config_struct(
     }
 
     let fields = derive_config_fields(data)?;
-    let fs: Vec<Ident> = fields.iter().map(|f| f.name.clone()).collect();
     #[cfg(feature = "regex")]
     let regex_map = {
         use quote::ToTokens;
@@ -107,8 +125,56 @@ fn derive_config_struct(
 
     let parse_fields: Vec<TokenStream> = fields
         .iter()
+        .filter(|f| f.retired.is_none())
         .map(|f| build_parse_and_validate(f, &cfg_crate_path, &regex_map))
         .collect();
+    let retired_checks = build_retired_checks(&fields);
+    let has_retired = fields.iter().any(|f| f.retired.is_some());
+    let retired_decl = if has_retired {
+        quote! { let mut __cfg_retired_ok = true; }
+    } else {
+        quote! { let __cfg_retired_ok = true; }
+    };
+    let inits: Vec<TokenStream> = fields
+        .iter()
+        .map(|field| {
+            let name = &field.name;
+            if field.retired.is_some() {
+                quote! { #name: () }
+            } else {
+                quote! { #name }
+            }
+        })
+        .collect();
+    let normal: Vec<&Ident> = fields
+        .iter()
+        .filter(|field| field.retired.is_none())
+        .map(|field| &field.name)
+        .collect();
+    let some_fields: Vec<TokenStream> = normal
+        .iter()
+        .map(|name| quote! { ::core::option::Option::Some(#name) })
+        .collect();
+    let shape_check = build_struct_shape_check();
+    let construction = quote! {
+        if let (#(#some_fields,)*) = (#(#normal,)*) {
+            if !__cfg_retired_ok {
+                return ::core::result::Result::Err(context.reported());
+            }
+            let __cfg_value = Self {
+                #(#inits,)*
+            };
+            let mut __cfg_struct_failed = false;
+            #struct_checks
+            if __cfg_struct_failed {
+                ::core::result::Result::Err(context.reported())
+            } else {
+                ::core::result::Result::Ok(__cfg_value)
+            }
+        } else {
+            ::core::result::Result::Err(context.reported())
+        }
+    };
 
     Ok(quote! {
         #[automatically_derived]
@@ -118,12 +184,11 @@ fn derive_config_struct(
                 value: ::core::option::Option<#cfg_crate_path::ConfigValue<'_>>,
             ) -> ::core::result::Result<Self, #cfg_crate_path::ConfigError> {
                 #regex_cache_decl
+                #shape_check
                 #(#parse_fields)*
-                let __cfg_value = Self {
-                    #(#fs,)*
-                };
-                #struct_checks
-                ::core::result::Result::Ok(__cfg_value)
+                #retired_decl
+                #retired_checks
+                #construction
             }
         }
 
@@ -163,8 +228,13 @@ fn derive_newtype_config(
             ) -> ::core::result::Result<Self, #crate_path::ConfigError> {
                 let value = <#ty as #crate_path::FromConfig>::from_config(context, value)?;
                 let __cfg_value = Self(value);
+                let mut __cfg_struct_failed = false;
                 #struct_checks
-                ::core::result::Result::Ok(__cfg_value)
+                if __cfg_struct_failed {
+                    ::core::result::Result::Err(context.reported())
+                } else {
+                    ::core::result::Result::Ok(__cfg_value)
+                }
             }
         }
 
@@ -203,13 +273,15 @@ fn derive_struct_info(attrs: Vec<Attribute>, crate_path: &mut TokenStream) -> Re
         } else if attr.path().is_ident("validate") {
             let span = attr.span();
             let rules = parse_validate_rules(attr)?;
-            if rules
-                .iter()
-                .any(|rule| !matches!(rule, ValidateRule::Custom { .. }))
-            {
+            if rules.iter().any(|rule| {
+                !matches!(
+                    rule,
+                    ValidateRule::Custom { .. } | ValidateRule::CustomIssues { .. }
+                )
+            }) {
                 return Err(Error::new(
                     span,
-                    "Only custom validation is supported on structs",
+                    "Only custom/custom_issues validation is supported on structs",
                 ));
             }
             info.validates.extend(rules);
@@ -226,6 +298,14 @@ struct FieldInfo {
     ty: Type,
     as_type: Option<Type>,
     validates: Vec<ValidateRule>,
+    retired: Option<RetiredInfo>,
+    renamed_from: Option<String>,
+}
+
+struct RetiredInfo {
+    keys: Vec<String>,
+    message: Option<String>,
+    level: Option<String>,
 }
 
 fn derive_config_fields(data: DataStruct) -> Result<Vec<FieldInfo>> {
@@ -249,9 +329,60 @@ fn derive_config_field(field: Field) -> Result<FieldInfo> {
         ty: field.ty.clone(),
         as_type: None,
         validates: vec![],
+        retired: None,
+        renamed_from: None,
     };
     derive_config_field_attr(&mut f, field.attrs)?;
+    validate_field_info(&f)?;
     Ok(f)
+}
+
+fn validate_field_info(field: &FieldInfo) -> Result<()> {
+    if let Some(retired) = &field.retired {
+        if field.renamed_from.is_some() {
+            return Err(Error::new(
+                field.name.span(),
+                "retired and renamed_from are mutually exclusive",
+            ));
+        }
+        if field.def.is_some() || field.as_type.is_some() || !field.validates.is_empty() {
+            return Err(Error::new(
+                field.name.span(),
+                "retired fields cannot use default, as_type, or validate attributes",
+            ));
+        }
+        if !matches!(&field.ty, Type::Tuple(tuple) if tuple.elems.is_empty()) {
+            return Err(Error::new(
+                field.ty.span(),
+                "retired fields must have type ()",
+            ));
+        }
+        if let Some(level) = &retired.level {
+            if !matches!(level.as_str(), "error" | "deny" | "warn" | "allow") {
+                return Err(Error::new(
+                    field.name.span(),
+                    "retired level must be \"error\", \"warn\", or \"allow\"",
+                ));
+            }
+        }
+    }
+    if field.renamed_from.is_some() && field.as_type.is_some() {
+        return Err(Error::new(
+            field.name.span(),
+            "renamed_from cannot be combined with as_type",
+        ));
+    }
+    if field
+        .validates
+        .iter()
+        .any(|rule| matches!(rule, ValidateRule::CustomIssues { .. }))
+    {
+        return Err(Error::new(
+            field.name.span(),
+            "custom_issues is only supported on structs",
+        ));
+    }
+    Ok(())
 }
 
 fn derive_config_field_attr(f: &mut FieldInfo, attrs: Vec<Attribute>) -> Result<()> {
@@ -264,6 +395,26 @@ fn derive_config_field_attr(f: &mut FieldInfo, attrs: Vec<Attribute>) -> Result<
                     f.ren = parse_lit(meta.value()?.parse::<Lit>()?);
                 } else if meta.path.is_ident("desc") {
                     f.desc = Some(parse_lit(meta.value()?.parse::<Lit>()?));
+                } else if meta.path.is_ident("retired") {
+                    let keys = parse_string_list(meta.value()?)?;
+                    f.retired = Some(RetiredInfo {
+                        keys,
+                        message: None,
+                        level: None,
+                    });
+                } else if meta.path.is_ident("renamed_from") {
+                    let literal: LitStr = meta.value()?.parse()?;
+                    f.renamed_from = Some(literal.value());
+                } else if meta.path.is_ident("message") {
+                    let Some(retired) = f.retired.as_mut() else {
+                        return Err(meta.error("message is only supported with retired"));
+                    };
+                    retired.message = Some(parse_lit(meta.value()?.parse::<Lit>()?));
+                } else if meta.path.is_ident("level") {
+                    let Some(retired) = f.retired.as_mut() else {
+                        return Err(meta.error("level is only supported with retired"));
+                    };
+                    retired.level = Some(parse_lit(meta.value()?.parse::<Lit>()?));
                 } else if meta.path.is_ident("as_type") {
                     let value = meta.value()?;
                     let lit: LitStr = match value.parse() {
@@ -284,7 +435,9 @@ fn derive_config_field_attr(f: &mut FieldInfo, attrs: Vec<Attribute>) -> Result<
                     })?;
                     f.as_type = Some(ty);
                 } else {
-                    return Err(meta.error("Only support default/name/desc/as_type"));
+                    return Err(meta.error(
+                        "Only support default/name/desc/as_type/retired/renamed_from/message/level",
+                    ));
                 }
                 Ok(())
             })?;
@@ -300,37 +453,48 @@ enum ValidateRule {
         min: Option<Expr>,
         max: Option<Expr>,
         message: Option<LitStr>,
+        show_value: bool,
     },
     NotEmpty {
         message: Option<LitStr>,
+        show_value: bool,
     },
     Length {
         min: Option<Expr>,
         max: Option<Expr>,
         message: Option<LitStr>,
+        show_value: bool,
     },
     Bytes {
         min: Option<Expr>,
         max: Option<Expr>,
         message: Option<LitStr>,
+        show_value: bool,
     },
     OneOf {
         values: Vec<LitStr>,
         message: Option<LitStr>,
+        show_value: bool,
     },
     Size {
         min: Option<LitStr>,
         max: Option<LitStr>,
         message: Option<LitStr>,
+        show_value: bool,
     },
     #[cfg(feature = "regex")]
     Regex {
         pattern: Expr,
         message: Option<LitStr>,
+        show_value: bool,
     },
     Custom {
         path: Path,
         message: Option<LitStr>,
+        show_value: bool,
+    },
+    CustomIssues {
+        path: Path,
     },
 }
 
@@ -346,6 +510,7 @@ fn parse_validate_rules(attr: Attribute) -> Result<Vec<ValidateRule>> {
                     min,
                     max,
                     message: None,
+                    show_value: false,
                 });
                 Ok(())
             }
@@ -355,6 +520,7 @@ fn parse_validate_rules(attr: Attribute) -> Result<Vec<ValidateRule>> {
                     min,
                     max,
                     message: None,
+                    show_value: false,
                 });
                 Ok(())
             }
@@ -364,6 +530,7 @@ fn parse_validate_rules(attr: Attribute) -> Result<Vec<ValidateRule>> {
                     min,
                     max,
                     message: None,
+                    show_value: false,
                 });
                 Ok(())
             }
@@ -372,6 +539,7 @@ fn parse_validate_rules(attr: Attribute) -> Result<Vec<ValidateRule>> {
                 rules.push(ValidateRule::OneOf {
                     values,
                     message: None,
+                    show_value: false,
                 });
                 Ok(())
             }
@@ -393,11 +561,15 @@ fn parse_validate_rules(attr: Attribute) -> Result<Vec<ValidateRule>> {
                     min,
                     max,
                     message: None,
+                    show_value: false,
                 });
                 Ok(())
             }
             Some("not_empty") => {
-                rules.push(ValidateRule::NotEmpty { message: None });
+                rules.push(ValidateRule::NotEmpty {
+                    message: None,
+                    show_value: false,
+                });
                 Ok(())
             }
             #[cfg(feature = "regex")]
@@ -419,26 +591,34 @@ fn parse_validate_rules(attr: Attribute) -> Result<Vec<ValidateRule>> {
                 rules.push(ValidateRule::Regex {
                     pattern: s,
                     message: None,
+                    show_value: false,
                 });
                 Ok(())
             }
             Some("custom") => {
                 let value = meta.value()?;
-                let path = if let Ok(p) = value.parse::<Path>() {
-                    p
-                } else {
-                    let s: LitStr = value.parse()?;
-                    parse_str::<Path>(&s.value()).map_err(|err| {
-                        Error::new(
-                            s.span(),
-                            format!("custom validator must be a valid path: {}", err),
-                        )
-                    })?
-                };
+                let path = parse_validator_path(value)?;
                 rules.push(ValidateRule::Custom {
                     path,
                     message: None,
+                    show_value: false,
                 });
+                Ok(())
+            }
+            Some("custom_issues") => {
+                let value = meta.value()?;
+                let path = parse_validator_path(value)?;
+                rules.push(ValidateRule::CustomIssues { path });
+                Ok(())
+            }
+            Some("show_value") => {
+                let Some(last) = rules.pop() else {
+                    return Err(meta.error("show_value must follow a rule"));
+                };
+                if last.show_value() {
+                    return Err(meta.error("show_value already set for this rule"));
+                }
+                rules.push(last.with_show_value());
                 Ok(())
             }
             Some("message") => {
@@ -463,7 +643,7 @@ fn parse_validate_rules(attr: Attribute) -> Result<Vec<ValidateRule>> {
                 Ok(())
             }
             _ => Err(meta.error(
-                "Only support range/length/bytes/one_of/size/not_empty/regex/custom/message",
+                "Only support range/length/bytes/one_of/size/not_empty/regex/custom/custom_issues/message",
             )),
         };
 
@@ -517,6 +697,40 @@ fn parse_one_of_values(input: ParseStream<'_>) -> Result<Vec<LitStr>> {
     }
 }
 
+fn parse_validator_path(value: ParseStream<'_>) -> Result<Path> {
+    if let Ok(path) = value.parse::<Path>() {
+        return Ok(path);
+    }
+    let literal: LitStr = value.parse()?;
+    parse_str::<Path>(&literal.value()).map_err(|err| {
+        Error::new(
+            literal.span(),
+            format!("validator must be a valid path: {}", err),
+        )
+    })
+}
+
+fn parse_string_list(input: ParseStream<'_>) -> Result<Vec<String>> {
+    if input.peek(token::Bracket) {
+        let content;
+        syn::bracketed!(content in input);
+        let mut keys = Vec::new();
+        while !content.is_empty() {
+            keys.push(content.parse::<LitStr>()?.value());
+            if content.is_empty() {
+                break;
+            }
+            content.parse::<Token![,]>()?;
+        }
+        if keys.is_empty() {
+            return Err(content.error("retired must contain at least one key"));
+        }
+        Ok(keys)
+    } else {
+        Ok(vec![input.parse::<LitStr>()?.value()])
+    }
+}
+
 fn parse_size_bound(value: ParseStream<'_>) -> Result<LitStr> {
     value.parse::<LitStr>().map_err(|err| {
         Error::new(
@@ -529,12 +743,13 @@ fn parse_size_bound(value: ParseStream<'_>) -> Result<LitStr> {
 fn validate_rule_has_message(rule: &ValidateRule) -> bool {
     match rule {
         ValidateRule::Range { message, .. }
-        | ValidateRule::NotEmpty { message }
+        | ValidateRule::NotEmpty { message, .. }
         | ValidateRule::Length { message, .. }
         | ValidateRule::Bytes { message, .. }
         | ValidateRule::OneOf { message, .. }
         | ValidateRule::Size { message, .. }
         | ValidateRule::Custom { message, .. } => message.is_some(),
+        ValidateRule::CustomIssues { .. } => false,
         #[cfg(feature = "regex")]
         ValidateRule::Regex { message, .. } => message.is_some(),
     }
@@ -542,15 +757,158 @@ fn validate_rule_has_message(rule: &ValidateRule) -> bool {
 
 fn apply_validate_message(rule: ValidateRule, message: Option<LitStr>) -> ValidateRule {
     match rule {
-        ValidateRule::Range { min, max, .. } => ValidateRule::Range { min, max, message },
-        ValidateRule::NotEmpty { .. } => ValidateRule::NotEmpty { message },
-        ValidateRule::Length { min, max, .. } => ValidateRule::Length { min, max, message },
-        ValidateRule::Bytes { min, max, .. } => ValidateRule::Bytes { min, max, message },
-        ValidateRule::OneOf { values, .. } => ValidateRule::OneOf { values, message },
-        ValidateRule::Size { min, max, .. } => ValidateRule::Size { min, max, message },
+        ValidateRule::Range {
+            min,
+            max,
+            show_value,
+            ..
+        } => ValidateRule::Range {
+            min,
+            max,
+            message,
+            show_value,
+        },
+        ValidateRule::NotEmpty { show_value, .. } => ValidateRule::NotEmpty {
+            message,
+            show_value,
+        },
+        ValidateRule::Length {
+            min,
+            max,
+            show_value,
+            ..
+        } => ValidateRule::Length {
+            min,
+            max,
+            message,
+            show_value,
+        },
+        ValidateRule::Bytes {
+            min,
+            max,
+            show_value,
+            ..
+        } => ValidateRule::Bytes {
+            min,
+            max,
+            message,
+            show_value,
+        },
+        ValidateRule::OneOf {
+            values, show_value, ..
+        } => ValidateRule::OneOf {
+            values,
+            message,
+            show_value,
+        },
+        ValidateRule::Size {
+            min,
+            max,
+            show_value,
+            ..
+        } => ValidateRule::Size {
+            min,
+            max,
+            message,
+            show_value,
+        },
         #[cfg(feature = "regex")]
-        ValidateRule::Regex { pattern, .. } => ValidateRule::Regex { pattern, message },
-        ValidateRule::Custom { path, .. } => ValidateRule::Custom { path, message },
+        ValidateRule::Regex {
+            pattern,
+            show_value,
+            ..
+        } => ValidateRule::Regex {
+            pattern,
+            message,
+            show_value,
+        },
+        ValidateRule::Custom {
+            path, show_value, ..
+        } => ValidateRule::Custom {
+            path,
+            message,
+            show_value,
+        },
+        ValidateRule::CustomIssues { path } => ValidateRule::CustomIssues { path },
+    }
+}
+
+impl ValidateRule {
+    fn show_value(&self) -> bool {
+        match self {
+            ValidateRule::Range { show_value, .. }
+            | ValidateRule::NotEmpty { show_value, .. }
+            | ValidateRule::Length { show_value, .. }
+            | ValidateRule::Bytes { show_value, .. }
+            | ValidateRule::OneOf { show_value, .. }
+            | ValidateRule::Size { show_value, .. }
+            | ValidateRule::Custom { show_value, .. } => *show_value,
+            #[cfg(feature = "regex")]
+            ValidateRule::Regex { show_value, .. } => *show_value,
+            ValidateRule::CustomIssues { .. } => false,
+        }
+    }
+
+    fn with_show_value(self) -> Self {
+        match self {
+            ValidateRule::Range {
+                min, max, message, ..
+            } => ValidateRule::Range {
+                min,
+                max,
+                message,
+                show_value: true,
+            },
+            ValidateRule::NotEmpty { message, .. } => ValidateRule::NotEmpty {
+                message,
+                show_value: true,
+            },
+            ValidateRule::Length {
+                min, max, message, ..
+            } => ValidateRule::Length {
+                min,
+                max,
+                message,
+                show_value: true,
+            },
+            ValidateRule::Bytes {
+                min, max, message, ..
+            } => ValidateRule::Bytes {
+                min,
+                max,
+                message,
+                show_value: true,
+            },
+            ValidateRule::OneOf {
+                values, message, ..
+            } => ValidateRule::OneOf {
+                values,
+                message,
+                show_value: true,
+            },
+            ValidateRule::Size {
+                min, max, message, ..
+            } => ValidateRule::Size {
+                min,
+                max,
+                message,
+                show_value: true,
+            },
+            #[cfg(feature = "regex")]
+            ValidateRule::Regex {
+                pattern, message, ..
+            } => ValidateRule::Regex {
+                pattern,
+                message,
+                show_value: true,
+            },
+            ValidateRule::Custom { path, message, .. } => ValidateRule::Custom {
+                path,
+                message,
+                show_value: true,
+            },
+            ValidateRule::CustomIssues { path } => ValidateRule::CustomIssues { path },
+        }
     }
 }
 
@@ -559,19 +917,6 @@ fn build_parse_and_validate(
     crate_path: &TokenStream,
     regex_map: &BTreeMap<String, Ident>,
 ) -> TokenStream {
-    let parse = build_parse(field, crate_path);
-    if field.validates.is_empty() {
-        parse
-    } else {
-        let validate = build_validate_block(field, crate_path, regex_map);
-        quote! {
-            #parse
-            #validate
-        }
-    }
-}
-
-fn build_parse(field: &FieldInfo, crate_path: &TokenStream) -> TokenStream {
     let name = &field.name;
     let ty = &field.ty;
     let key = field.ren.as_str();
@@ -579,20 +924,58 @@ fn build_parse(field: &FieldInfo, crate_path: &TokenStream) -> TokenStream {
         Some(d) => quote! {,Some(#d.into())},
         None => quote! {,None},
     };
+    let checks = build_validate_block(field, crate_path, regex_map);
+    let finish = if field.validates.is_empty() {
+        quote! { ::core::option::Option::Some(__cfg_value) }
+    } else {
+        quote! {
+            if __cfg_failed {
+                ::core::option::Option::None
+            } else {
+                ::core::option::Option::Some(__cfg_value)
+            }
+        }
+    };
+
+    let parse_call = if let Some(old) = &field.renamed_from {
+        let old = LitStr::new(old, Span::call_site());
+        quote! { context.parse_renamed::<#ty>(#key, #old, None #def) }
+    } else {
+        quote! { context.parse_config::<#ty>(#key #def) }
+    };
+
     match &field.as_type {
         None => quote! {
-            let #name: #ty = context.parse_config(#key #def)?;
+            let #name = match #parse_call {
+                ::core::result::Result::Ok(__cfg_value) => {
+                    #checks
+                    #finish
+                }
+                ::core::result::Result::Err(__cfg_error) => {
+                    context.note_error(__cfg_error)?;
+                    ::core::option::Option::None
+                }
+            };
         },
         Some(wrap_ty) => quote! {
-            let #name: #ty = {
-                let __cfg_wrapped: #wrap_ty = context.parse_config(#key #def)?;
-                fn __cfg_unwrap<__CfgWrapper, __CfgInner>(value: __CfgWrapper) -> __CfgInner
-                where
-                    __CfgWrapper: #crate_path::ConfigUnwrap<Inner = __CfgInner>,
-                {
-                    <__CfgWrapper as #crate_path::ConfigUnwrap>::into_inner(value)
+            let #name = match context.parse_config::<#wrap_ty>(#key #def) {
+                ::core::result::Result::Ok(__cfg_wrapped) => {
+                    let __cfg_value: #ty = {
+                        fn __cfg_unwrap<__CfgWrapper, __CfgInner>(value: __CfgWrapper) -> __CfgInner
+                        where
+                            __CfgWrapper: #crate_path::ConfigUnwrap<Inner = __CfgInner>,
+                        {
+                            <__CfgWrapper as #crate_path::ConfigUnwrap>::into_inner(value)
+                        }
+                        __cfg_unwrap::<#wrap_ty, #ty>(__cfg_wrapped)
+                    };
+                    #checks
+                    #finish
                 }
-                __cfg_unwrap::<#wrap_ty, #ty>(__cfg_wrapped)
+                ::core::result::Result::Err(__cfg_error) => {
+                    context.note_error(__cfg_error)?;
+                    ::core::option::Option::None
+                }
             };
         },
     }
@@ -607,12 +990,11 @@ fn build_validate_block(
         return quote! {};
     }
 
-    let name = &field.name;
     let key = field.ren.as_str();
     let is_option = option_inner(&field.ty).is_some();
 
     let field_key_init = quote! {
-        let field_key = || {
+        let field_key_value = {
             let current_key = context.current_key();
             if current_key.is_empty() {
                 #crate_path::__private::ToString::to_string(#key)
@@ -620,35 +1002,42 @@ fn build_validate_block(
                 #crate_path::__private::format!("{}.{}", current_key, #key)
             }
         };
+        let field_key = || field_key_value.clone();
     };
     let field_key_expr = quote! { &field_key };
 
+    let value_expr = if is_option {
+        quote! { value }
+    } else {
+        quote! { &__cfg_value }
+    };
+    let checks: Vec<TokenStream> = field
+        .validates
+        .iter()
+        .map(|rule| {
+            let expr =
+                build_validate_rule(rule, crate_path, &field_key_expr, &value_expr, regex_map);
+            quote! {
+                if let ::core::result::Result::Err(__cfg_rule_error) = { #expr } {
+                    context.note_error(__cfg_rule_error)?;
+                    __cfg_failed = true;
+                }
+            }
+        })
+        .collect();
+
     if is_option {
-        let value_expr = quote! { value };
-        let checks: Vec<TokenStream> = field
-            .validates
-            .iter()
-            .map(|rule| {
-                build_validate_rule(rule, crate_path, &field_key_expr, &value_expr, regex_map)
-            })
-            .collect();
         quote! {
             #field_key_init
-            if let ::core::option::Option::Some(value) = #name.as_ref() {
+            let mut __cfg_failed = false;
+            if let ::core::option::Option::Some(value) = __cfg_value.as_ref() {
                 #(#checks)*
             }
         }
     } else {
-        let value_expr = quote! { &#name };
-        let checks: Vec<TokenStream> = field
-            .validates
-            .iter()
-            .map(|rule| {
-                build_validate_rule(rule, crate_path, &field_key_expr, &value_expr, regex_map)
-            })
-            .collect();
         quote! {
             #field_key_init
+            let mut __cfg_failed = false;
             #(#checks)*
         }
     }
@@ -662,8 +1051,10 @@ fn build_validate_rule(
     _regex_map: &BTreeMap<String, Ident>,
 ) -> TokenStream {
     let label = rule_label(rule);
-    match rule {
-        ValidateRule::Range { min, max, message } => {
+    let expr = match rule {
+        ValidateRule::Range {
+            min, max, message, ..
+        } => {
             let min_expr = min
                 .as_ref()
                 .map(|v| quote! { ::core::option::Option::Some(&#v) });
@@ -680,9 +1071,11 @@ fn build_validate_rule(
                     #max_ref,
                 )
             };
-            wrap_validate_call(call, crate_path, field_key, message, label)
+            build_validate_expr(call, crate_path, field_key, message, label)
         }
-        ValidateRule::Length { min, max, message } => {
+        ValidateRule::Length {
+            min, max, message, ..
+        } => {
             let min_expr = min
                 .as_ref()
                 .map(|v| quote! { ::core::option::Option::Some(#v) });
@@ -699,9 +1092,11 @@ fn build_validate_rule(
                     #max_ref,
                 )
             };
-            wrap_validate_call(call, crate_path, field_key, message, label)
+            build_validate_expr(call, crate_path, field_key, message, label)
         }
-        ValidateRule::Bytes { min, max, message } => {
+        ValidateRule::Bytes {
+            min, max, message, ..
+        } => {
             let min_expr = min
                 .as_ref()
                 .map(|v| quote! { ::core::option::Option::Some(#v) });
@@ -718,9 +1113,11 @@ fn build_validate_rule(
                     #max_ref,
                 )
             };
-            wrap_validate_call(call, crate_path, field_key, message, label)
+            build_validate_expr(call, crate_path, field_key, message, label)
         }
-        ValidateRule::OneOf { values, message } => {
+        ValidateRule::OneOf {
+            values, message, ..
+        } => {
             let call = quote! {
                 #crate_path::validate::validate_one_of(
                     #field_key,
@@ -728,9 +1125,11 @@ fn build_validate_rule(
                     &[#(#values),*],
                 )
             };
-            wrap_validate_call(call, crate_path, field_key, message, label)
+            build_validate_expr(call, crate_path, field_key, message, label)
         }
-        ValidateRule::Size { min, max, message } => {
+        ValidateRule::Size {
+            min, max, message, ..
+        } => {
             let min_ref = min
                 .as_ref()
                 .map(|v| quote! { ::core::option::Option::Some(#v) })
@@ -747,76 +1146,213 @@ fn build_validate_rule(
                     #max_ref,
                 )
             };
-            wrap_validate_call(call, crate_path, field_key, message, label)
+            build_validate_expr(call, crate_path, field_key, message, label)
         }
-        ValidateRule::NotEmpty { message } => {
+        ValidateRule::NotEmpty { message, .. } => {
             let call = quote! {
                 #crate_path::validate::validate_not_empty(
                     #field_key,
                     #value,
                 )
             };
-            wrap_validate_call(call, crate_path, field_key, message, label)
+            build_validate_expr(call, crate_path, field_key, message, label)
         }
         #[cfg(feature = "regex")]
-        ValidateRule::Regex { pattern, message } => {
+        ValidateRule::Regex {
+            pattern, message, ..
+        } => {
             use quote::ToTokens;
             let key = pattern.to_token_stream().to_string();
             let regex_ident = _regex_map.get(&key).expect("missing regex cache entry");
             let call = quote! {
-                {
-                    let regex_result = #regex_ident.get_or_init(|| {
-                        ::regex::Regex::new(#pattern)
-                            .map_err(|err| format!("invalid regex: {}", err))
-                    });
-
-                    let regex = match regex_result {
-                        ::core::result::Result::Ok(re) => re,
-                        ::core::result::Result::Err(message) => {
-                            return ::core::result::Result::Err(
-                                #crate_path::ConfigError::ConfigParseError(
-                                    (#field_key)(),
-                                    message.clone(),
-                                ),
-                            );
-                        }
-                    };
-
-                    #crate_path::validate::validate_regex(
-                        #field_key,
-                        regex,
-                        (#value).as_ref(),
-                    )
+                match #regex_ident.get_or_init(|| {
+                    ::regex::Regex::new(#pattern)
+                        .map_err(|err| format!("invalid regex: {}", err))
+                }) {
+                    ::core::result::Result::Ok(regex) => {
+                        #crate_path::validate::validate_regex(
+                            #field_key,
+                            regex,
+                            (#value).as_ref(),
+                        )
+                    }
+                    ::core::result::Result::Err(message) => {
+                        ::core::result::Result::Err(
+                            #crate_path::ConfigError::ConfigParseError(
+                                (#field_key)(),
+                                message.clone(),
+                            ),
+                        )
+                    }
                 }
             };
-            wrap_validate_call(call, crate_path, field_key, message, label)
+            build_validate_expr(call, crate_path, field_key, message, label)
         }
-        ValidateRule::Custom { path, message } => {
+        ValidateRule::Custom { path, message, .. } => {
             let call = quote! { #crate_path::validate::validate_custom(#field_key, #value, #path) };
-            wrap_validate_call(call, crate_path, field_key, message, label)
+            build_validate_expr(call, crate_path, field_key, message, label)
         }
+        ValidateRule::CustomIssues { .. } => quote! {},
+    };
+    if rule.show_value() {
+        quote! {
+            match #expr {
+                ::core::result::Result::Ok(()) => ::core::result::Result::Ok(()),
+                ::core::result::Result::Err(
+                    #crate_path::ConfigError::ConfigParseError(key, message)
+                ) => ::core::result::Result::Err(
+                    #crate_path::ConfigError::ConfigParseError(
+                        key,
+                        #crate_path::__private::format!("{} (value: {:?})", message, #value),
+                    ),
+                ),
+                ::core::result::Result::Err(err) => ::core::result::Result::Err(err),
+            }
+        }
+    } else {
+        expr
     }
 }
 
+fn build_validate_expr(
+    call: TokenStream,
+    crate_path: &TokenStream,
+    field_key: &TokenStream,
+    message: &Option<LitStr>,
+    label: Option<LitStr>,
+) -> TokenStream {
+    if let Some(message) = message {
+        quote! {
+            match #call {
+                ::core::result::Result::Ok(()) => ::core::result::Result::Ok(()),
+                ::core::result::Result::Err(_) => ::core::result::Result::Err(
+                    #crate_path::ConfigError::ConfigParseError(
+                        (#field_key)(),
+                        #crate_path::__private::ToString::to_string(#message),
+                    ),
+                ),
+            }
+        }
+    } else if let Some(label) = label {
+        quote! {
+            match #call {
+                ::core::result::Result::Ok(()) => ::core::result::Result::Ok(()),
+                ::core::result::Result::Err(
+                    #crate_path::ConfigError::ConfigParseError(key, message)
+                ) => ::core::result::Result::Err(
+                    #crate_path::ConfigError::ConfigParseError(
+                        key,
+                        #crate_path::__private::format!("{}: {}", #label, message),
+                    ),
+                ),
+                ::core::result::Result::Err(err) => ::core::result::Result::Err(err),
+            }
+        }
+    } else {
+        call
+    }
+}
+
+fn build_retired_checks(fields: &[FieldInfo]) -> TokenStream {
+    let checks: Vec<TokenStream> = fields
+        .iter()
+        .filter_map(|field| {
+            let retired = field.retired.as_ref()?;
+            let level = retired.level.as_deref().unwrap_or("error");
+            let level = LitStr::new(level, Span::call_site());
+            Some(
+                retired
+                    .keys
+                    .iter()
+                    .map(|key| {
+                        let key = LitStr::new(key, Span::call_site());
+                        let message = match &retired.message {
+                            Some(message) => {
+                                let message = LitStr::new(message, Span::call_site());
+                                quote! { ::core::option::Option::Some(#message) }
+                            }
+                            None => quote! { ::core::option::Option::None },
+                        };
+                        quote! {
+                            if !context.check_retired(#key, #message, #level)? {
+                                __cfg_retired_ok = false;
+                            }
+                        }
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .flatten()
+        .collect();
+    quote! { #(#checks)* }
+}
+
 fn build_struct_validate_block(rules: &[ValidateRule], crate_path: &TokenStream) -> TokenStream {
-    let field_key = quote! { || context.current_key() };
+    if !rules.iter().any(|rule| {
+        matches!(
+            rule,
+            ValidateRule::Custom { .. } | ValidateRule::CustomIssues { .. }
+        )
+    }) {
+        return quote! {};
+    }
+    let key_init = quote! {
+        let field_key_value = context.current_key();
+        let field_key = || field_key_value.clone();
+    };
+    let field_key_expr = quote! { &field_key };
     let checks: Vec<TokenStream> = rules
         .iter()
-        .map(|rule| match rule {
-            ValidateRule::Custom { path, message } => {
+        .filter_map(|rule| match rule {
+            ValidateRule::Custom { path, message, .. } => {
                 let call = quote! {
                     #crate_path::validate::validate_custom(
-                        #field_key,
+                        #field_key_expr,
                         &__cfg_value,
                         #path,
                     )
                 };
-                wrap_validate_call(call, crate_path, &field_key, message, None)
+                let expr = build_validate_expr(call, crate_path, &field_key_expr, message, None);
+                Some(quote! {
+                    if let ::core::result::Result::Err(__cfg_check_error) = { #expr } {
+                        context.note_error(__cfg_check_error)?;
+                        __cfg_struct_failed = true;
+                    }
+                })
             }
-            _ => quote! {},
+            ValidateRule::CustomIssues { path } => Some(quote! {
+                {
+                    let mut __cfg_issues = context.issue_sink();
+                    #path(&__cfg_value, &mut __cfg_issues);
+                    __cfg_issues.finish()?;
+                }
+            }),
+            _ => None,
         })
         .collect();
-    quote! { #(#checks)* }
+    quote! {
+        #key_init
+        #(#checks)*
+    }
+}
+
+fn build_struct_shape_check() -> TokenStream {
+    quote! {
+        if context.strict_shapes() {
+            if let ::core::option::Option::Some(value) = &value {
+                if !value.is_empty_str() {
+                    return ::core::result::Result::Err(
+                        context.shape_mismatch("mapping", value.type_name()),
+                    );
+                }
+            }
+            if context.has_indexed_children() {
+                return ::core::result::Result::Err(
+                    context.shape_mismatch("mapping", "sequence"),
+                );
+            }
+        }
+    }
 }
 
 fn rule_label(rule: &ValidateRule) -> Option<LitStr> {
@@ -845,7 +1381,7 @@ fn rule_label(rule: &ValidateRule) -> Option<LitStr> {
         }
         #[cfg(feature = "regex")]
         ValidateRule::Regex { pattern, .. } => format!("regex({})", quote!(#pattern)),
-        ValidateRule::Custom { .. } => return None,
+        ValidateRule::Custom { .. } | ValidateRule::CustomIssues { .. } => return None,
     };
     Some(LitStr::new(&text, Span::call_site()))
 }
@@ -859,53 +1395,6 @@ fn bound_text(min: &Option<Expr>, max: &Option<Expr>) -> String {
         parts.push(format!("max = {}", quote!(#max)));
     }
     parts.join(", ")
-}
-
-fn wrap_validate_call(
-    call: TokenStream,
-    crate_path: &TokenStream,
-    field_key: &TokenStream,
-    message: &Option<LitStr>,
-    label: Option<LitStr>,
-) -> TokenStream {
-    if let Some(message) = message {
-        quote! {
-            match #call {
-                ::core::result::Result::Ok(()) => (),
-                ::core::result::Result::Err(_) => {
-                    return ::core::result::Result::Err(
-                        #crate_path::ConfigError::ConfigParseError(
-                            (#field_key)(),
-                            #crate_path::__private::ToString::to_string(#message),
-                        ),
-                    );
-                }
-            }
-        }
-    } else if let Some(label) = label {
-        quote! {
-            match #call {
-                ::core::result::Result::Ok(()) => (),
-                ::core::result::Result::Err(
-                    #crate_path::ConfigError::ConfigParseError(key, message)
-                ) => {
-                    return ::core::result::Result::Err(
-                        #crate_path::ConfigError::ConfigParseError(
-                            key,
-                            format!("{}: {}", #label, message),
-                        ),
-                    );
-                }
-                ::core::result::Result::Err(err) => {
-                    return ::core::result::Result::Err(err);
-                }
-            }
-        }
-    } else {
-        quote! {
-            #call?;
-        }
-    }
 }
 
 fn option_inner(ty: &Type) -> Option<&Type> {
@@ -950,7 +1439,12 @@ fn parse_lit(lit: Lit) -> String {
 /// that field from `into_inner`. The struct must implement `FromConfig`,
 /// either by deriving it (single-field tuple structs are supported) or by
 /// implementing it manually.
-#[allow(missing_docs)]
+/// Derive `ConfigUnwrap` for a single-field struct.
+///
+/// `ConfigUnwrap` lets `#[config(as_type = "Wrapper")]` parse through the
+/// wrapper and store the inner value. The attribute reference is in the
+/// [`cfg-rs` `ConfigUnwrap`](https://docs.rs/cfg-rs/latest/cfg_rs/trait.ConfigUnwrap.html)
+/// documentation.
 #[proc_macro_derive(ConfigUnwrap, attributes(config))]
 pub fn derive_config_unwrap(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let input: DeriveInput = parse_macro_input!(input as DeriveInput);

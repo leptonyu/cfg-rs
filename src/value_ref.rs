@@ -80,12 +80,14 @@ fn do_from_config<T: FromConfig + Send + 'static>(
     value: Option<ConfigValue<'_>>,
 ) -> Result<RefValue<T>, ConfigError> {
     let key = context.current_key();
+    let policy = context.strict_policy();
     let v = RefValue::new(key.clone(), T::from_config(context, value)?);
     let registered = v.clone();
     context.as_refresher().push(move |source, refs| {
         cfg_log!(log::Level::Debug, "RefValue {} refreshing...", &key);
         CacheString::with_key(|cache| {
-            let mut context = ConfigContext::new(cache.new_key(), source, refs);
+            let mut context =
+                ConfigContext::new(cache.new_key(), source, refs).with_policy(policy.as_ref());
             registered.set(context.parse_config(&key, None)?)
         })
     })?;

@@ -575,7 +575,7 @@ documentation states that config structs use `BTreeMap` for map fields. A
 | `source::args` (`ArgsSource`, `OsString`) | yes | no (M4: `from_str_args`) |
 | `source::cargo` (`Cargo`, `init_cargo_env!`) | yes | **yes** — it is only a map plus `env!`, both `alloc`/`core`; collection goes through `sys` |
 | `source::file` (`FileLoader`, fs, `SystemTime`) | yes | no |
-| `inline_source_config` (currently `source/file.rs:95`) | yes | **yes** — move to `source/inline.rs`; it is pure string parsing |
+| `inline_source_config` | yes | **yes** — it is pure string parsing and lives in `configuration` (moved from `source/file.rs`) |
 | `register_by_ext`, `register_files`, `SourceOption`, `EnabledOption` | yes | no — split `file_block!` so parser module declarations stay unconditional |
 | `Configuration::parse_args*`, `builder().args*()`, `.file()`, `.optional_file()`, `.env()`, `with_predefined*()`, `set_dir/set_name/set_profile`, `register_file/prefix_env` | yes | no (`#[cfg(cfg_rs_std)]` + `doc(cfg)`) |
 | `Configuration::new/builder()/set/values/source/build/get/get_or/get_predefined/source_names/refresh/refresh_ref` | yes | yes |
@@ -602,7 +602,7 @@ crate, and a `no_std` user has no `format!`/`vec!`/`ToString` in scope
   Note this also removes a needless `HashMap` allocation from a test helper.
 - `inline_source!` expands to a call into the crate
   (`$crate::inline_source_dispatch(path, include_str!(path))`). The extension
-  dispatch lives in `src/configuration/source/inline.rs`, where
+  dispatch lives in `src/configuration/mod.rs`, where
   `#[cfg(feature = ...)]` refers to cfg-rs's features. The previous macro gated
   the arms at the call site, where `feature = "toml"` is the *user's* feature,
   so the parser arm vanished for crates that do not declare it — a latent bug

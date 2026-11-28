@@ -113,13 +113,13 @@ mod test {
         should_eq!(config: "d" as u8 = "Err(ConfigRecursiveNotFound(\"z\"))");
         should_eq!(config: "e" as u8 = "Err(ConfigNotFound(\"e\"))");
         should_eq!(config: "f" as u8 = "Ok(0)");
-        should_eq!(config: "g" as u8 = "Err(ConfigCause(ParseIntError { kind: InvalidDigit }))");
+        should_eq!(config: "g" as u8 = "Err(ConfigCause(KeyedCause { key: \"g\", cause: ParseIntError { kind: InvalidDigit } }))");
         should_eq!(config: "h" as u8 = "Ok(0)");
-        should_eq!(config: "i" as u8 = "Err(ConfigCause(ParseIntError { kind: InvalidDigit }))");
+        should_eq!(config: "i" as u8 = "Err(ConfigCause(KeyedCause { key: \"i\", cause: ParseIntError { kind: InvalidDigit } }))");
         should_eq!(config: "j" as u8 = "Ok(0)");
-        should_eq!(config: "k" as u8 = "Err(ConfigCause(ParseIntError { kind: InvalidDigit }))");
+        should_eq!(config: "k" as u8 = "Err(ConfigCause(KeyedCause { key: \"k\", cause: ParseIntError { kind: InvalidDigit } }))");
         should_eq!(config: "l" as u8 = "Ok(0)");
-        should_eq!(config: "m" as u8 = "Err(ConfigCause(ParseIntError { kind: InvalidDigit }))");
+        should_eq!(config: "m" as u8 = "Err(ConfigCause(KeyedCause { key: \"m\", cause: ParseIntError { kind: InvalidDigit } }))");
         should_eq!(config: "n" as u8 = "Err(ConfigParseError(\"n\", \"$\"))");
         should_eq!(config: "o" as u8 = "Err(ConfigParseError(\"o\", \"\\\\\"))");
         should_eq!(config: "p" as u8 = "Err(ConfigParseError(\"p\", \"}\"))");
@@ -271,6 +271,11 @@ mod test {
             source: &src,
             refs: &refs,
             ref_value_flag: false,
+            policy: None,
+            sink: None,
+            warnings: None,
+            reads: None,
+            default: None,
         }
         .parse_config::<AppConfig>("app", None)
         .unwrap();
@@ -287,6 +292,11 @@ mod test {
             source: &src2,
             refs: &refs2,
             ref_value_flag: false,
+            policy: None,
+            sink: None,
+            warnings: None,
+            reads: None,
+            default: None,
         }
         .parse_config::<AppConfig>("app", None)
         .unwrap();
@@ -443,6 +453,11 @@ mod extra_tests {
             source: &source,
             refs: &refs,
             ref_value_flag: false,
+            policy: None,
+            sink: None,
+            warnings: None,
+            reads: None,
+            default: None,
         };
 
         assert_eq!(
