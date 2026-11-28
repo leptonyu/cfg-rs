@@ -34,6 +34,7 @@ mod key;
 
 mod prelude;
 pub mod source;
+pub mod unwrap;
 pub mod validate;
 mod value;
 mod value_ref;
@@ -104,13 +105,76 @@ use key::PartialKeyCollector;
 ///   enabled_with_default: bool, // This field has default value `true`.
 /// }
 /// ```
-pub use cfg_derive::FromConfig;
+///
+/// * `#[config(as_type = "Wrapper")]`
+///
+/// This attr parses the field as `Wrapper` and automatically unwraps it with
+/// [`ConfigUnwrap`], so the field type is the plain inner value. The wrapper
+/// type is written as a string literal containing a Rust type, which keeps
+/// generic wrappers (`Option<Wrapper>`, `Vec<Wrapper>`) unambiguous.
+///
+/// ```ignore,rust
+/// impl ConfigUnwrap for Port {
+///     type Inner = u16;
+///     fn into_inner(self) -> u16 {
+///         self.0
+///     }
+/// }
+///
+/// #[derive(FromConfig)]
+/// struct Test {
+///   #[config(as_type = "Port")]
+///   port: u16, // Parsed as `Port`, stored as `u16`.
+/// }
+/// ```
+///
+/// `#[validate(...)]` rules run on the unwrapped value, and `default = ...` is
+/// parsed by the wrapper.
+///
+/// For newtypes, `#[derive(ConfigUnwrap)]` generates the unwrapping
+/// implementation. The derive also supports single-field named structs. A
+/// plain single-field tuple struct can derive both macros:
+///
+/// ```ignore,rust
+/// #[derive(FromConfig, ConfigUnwrap)]
+/// struct Port(u16);
+///
+/// #[derive(FromConfig)]
+/// struct App {
+///   #[config(as_type = "Port")]
+///   port: u16,
+/// }
+/// ```
+///
+/// # Validation Attribute
+///
+/// `#[validate(...)]` enforces constraints on parsed values. The following
+/// rules are supported:
+///
+/// * `range(min = ..., max = ...)` for comparable values.
+/// * `length(min = ..., max = ...)` for character/element counts.
+/// * `bytes(min = ..., max = ...)` for encoded (UTF-8) byte lengths.
+/// * `not_empty`.
+/// * `one_of = ["a", "b"]` (or a single string) for allowed values.
+/// * `size(min = "...", max = "...")` for [`ByteSize`] bounds such as `"1KiB"`.
+/// * `regex = "..."` under the opt-in `regex` feature (also enabled by
+///   `full`), checked at compile time when the pattern is a literal. Without
+///   the feature a `regex` rule is rejected at compile time.
+/// * `custom = path`, a `fn(&T) -> Result<(), String>` validator.
+///
+/// A `message = "..."` after a rule replaces the generated error text.
+/// Struct-level `#[validate(custom = path)]` runs `fn(&Self) -> Result<(), String>`
+/// after every field has been parsed, which supports cross-field checks.
+///
+/// See the [`validate`] module for the helper functions.
+pub use cfg_derive::{ConfigUnwrap, FromConfig};
 pub use configuration::{ConfigContext, Configuration, PredefinedConfigurationBuilder};
 pub use derive::FromConfigWithPrefix;
 pub use err::ConfigError;
 pub(crate) use err::ConfigLock;
 pub use key::ConfigKey;
 pub use prelude::*;
+pub use unwrap::ConfigUnwrap;
 #[allow(unused_imports)]
 #[cfg(feature = "log")]
 pub use value::log as _;

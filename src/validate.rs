@@ -1,9 +1,47 @@
 //! Validation helpers used by the `#[validate(...)]` field attributes.
 //!
 //! These functions are called by the `FromConfig` derive to enforce ranges,
-//! lengths, regex matches (with the `regex` feature), or custom checks after
-//! parsing values.
-use crate::ConfigError;
+//! lengths, byte sizes, regex matches (with the `regex` feature), or custom
+//! checks after parsing values.
+//!
+//! The derive rules map to the helpers as follows:
+//!
+//! | Rule | Helper |
+//! | --- | --- |
+//! | `range(min = ..., max = ...)` | [`validate_range`] |
+//! | `length(min = ..., max = ...)` | [`validate_length`] |
+//! | `bytes(min = ..., max = ...)` | [`validate_bytes`] |
+//! | `not_empty` | [`validate_not_empty`] |
+//! | `one_of = ["a", "b"]` | [`validate_one_of`] |
+//! | `size(min = "...", max = "...")` | [`validate_size`] |
+//! | `regex = "..."` (feature `regex`) | `validate_regex` |
+//! | `custom = path` | [`validate_custom`] |
+//!
+//! Rules run after parsing, so values coming from `default = ...` are checked
+//! as well. For `Option<T>` they run only when a value is present.
+//!
+//! The `regex` rule is compiled only when the `regex` feature is enabled. The
+//! convenience `full` feature enables it; to keep regex validation off, enable
+//! the format features you need instead of `full`.
+//!
+//! ```rust
+//! use cfg_rs::*;
+//!
+//! #[derive(Debug, FromConfig)]
+//! struct App {
+//!     #[validate(bytes(min = 1, max = 64))]
+//!     host: String,
+//!     #[validate(one_of = ["fast", "slow"])]
+//!     mode: String,
+//! }
+//!
+//! let app: App = from_static_map!(App, {
+//!     "host" => "localhost",
+//!     "mode" => "fast",
+//! });
+//! assert_eq!(app.mode, "fast");
+//! ```
+use crate::{ByteSize, ConfigError};
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -156,6 +194,113 @@ pub fn validate_not_empty<T: ValidateLength, F: Fn() -> String>(
     Ok(())
 }
 
+/// Trait for values whose byte length can be validated.
+///
+/// Unlike [`ValidateLength`], which counts characters for strings, this trait
+/// reports the encoded size, so multi-byte UTF-8 characters count as several
+/// bytes.
+pub trait ValidateBytes {
+    /// Returns the length in bytes.
+    fn validate_byte_len(&self) -> usize;
+}
+
+impl ValidateBytes for String {
+    fn validate_byte_len(&self) -> usize {
+        self.len()
+    }
+}
+
+impl ValidateBytes for OsString {
+    fn validate_byte_len(&self) -> usize {
+        self.as_encoded_bytes().len()
+    }
+}
+
+impl ValidateBytes for PathBuf {
+    fn validate_byte_len(&self) -> usize {
+        self.as_os_str().as_encoded_bytes().len()
+    }
+}
+
+/// Validate byte length for types implementing [`ValidateBytes`].
+pub fn validate_bytes<T: ValidateBytes, F: Fn() -> String>(
+    field: F,
+    value: &T,
+    min: Option<usize>,
+    max: Option<usize>,
+) -> Result<(), ConfigError> {
+    let len = value.validate_byte_len();
+    if let Some(min) = min {
+        if len < min {
+            return Err(ConfigError::ConfigParseError(
+                field(),
+                "byte length must be >= min".to_string(),
+            ));
+        }
+    }
+    if let Some(max) = max {
+        if len > max {
+            return Err(ConfigError::ConfigParseError(
+                field(),
+                "byte length must be <= max".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Validate that a value is one of the allowed strings.
+pub fn validate_one_of<F: Fn() -> String>(
+    field: F,
+    value: &str,
+    allowed: &[&str],
+) -> Result<(), ConfigError> {
+    if allowed.contains(&value) {
+        Ok(())
+    } else {
+        Err(ConfigError::ConfigParseError(
+            field(),
+            format!("value must be one of {:?}", allowed),
+        ))
+    }
+}
+
+/// Validate a [`ByteSize`] against optional string bounds such as `"1KiB"`.
+///
+/// The bounds are parsed with [`ByteSize::parse`], so they accept the same
+/// units as configuration values.
+pub fn validate_size<F: Fn() -> String>(
+    field: F,
+    value: &ByteSize,
+    min: Option<&str>,
+    max: Option<&str>,
+) -> Result<(), ConfigError> {
+    let bytes = value.as_bytes();
+    if let Some(min) = min {
+        let min = ByteSize::parse(min).map_err(|err| {
+            ConfigError::ConfigParseError(field(), format!("invalid size bound: {}", err))
+        })?;
+        if bytes < min.as_bytes() {
+            return Err(ConfigError::ConfigParseError(
+                field(),
+                "byte size must be >= min".to_string(),
+            ));
+        }
+    }
+    if let Some(max) = max {
+        let max = ByteSize::parse(max).map_err(|err| {
+            ConfigError::ConfigParseError(field(), format!("invalid size bound: {}", err))
+        })?;
+        if bytes > max.as_bytes() {
+            return Err(ConfigError::ConfigParseError(
+                field(),
+                "byte size must be <= max".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Validate with a custom function.
 pub fn validate_custom<T, F, K>(field: K, value: &T, f: F) -> Result<(), ConfigError>
 where
@@ -269,5 +414,57 @@ mod tests {
         assert!(validate_not_empty(key("pb"), &pb).is_ok());
         let pb_empty = PathBuf::from("");
         assert!(validate_not_empty(key("pb"), &pb_empty).is_err());
+    }
+
+    #[test]
+    fn validate_bytes_uses_encoded_length() {
+        // Two UTF-8 bytes but a single character.
+        let s = "é".to_string();
+        assert_eq!(s.validate_len(), 1);
+        assert_eq!(s.validate_byte_len(), 2);
+        assert!(validate_bytes(key("s"), &s, Some(2), Some(2)).is_ok());
+        assert!(validate_bytes(key("s"), &s, Some(1), Some(1)).is_err());
+        assert!(validate_bytes(key("s"), &s, None, Some(1)).is_err());
+
+        let os = OsString::from("é");
+        assert!(validate_bytes(key("os"), &os, Some(2), None).is_ok());
+
+        let pb = PathBuf::from("é");
+        assert!(validate_bytes(key("pb"), &pb, None, Some(2)).is_ok());
+    }
+
+    #[test]
+    fn validate_one_of_membership() {
+        let allowed = &["fast", "balanced", "slow"];
+        assert!(validate_one_of(key("mode"), "fast", allowed).is_ok());
+
+        let err = validate_one_of(key("mode"), "other", allowed).unwrap_err();
+        match err {
+            ConfigError::ConfigParseError(key, message) => {
+                assert_eq!(key, "mode");
+                assert!(message.contains("fast"));
+                assert!(message.contains("balanced"));
+            }
+            other => panic!("unexpected error: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn validate_size_bounds() {
+        let value = ByteSize::parse("2mb").unwrap();
+        assert!(validate_size(key("cache"), &value, Some("1kb"), Some("3mb")).is_ok());
+        assert!(validate_size(key("cache"), &value, Some("2MiB"), None).is_ok());
+
+        assert!(validate_size(key("cache"), &value, Some("3mb"), None).is_err());
+        assert!(validate_size(key("cache"), &value, None, Some("1mb")).is_err());
+
+        let err = validate_size(key("cache"), &value, Some("1.5mb"), None).unwrap_err();
+        match err {
+            ConfigError::ConfigParseError(key, message) => {
+                assert_eq!(key, "cache");
+                assert!(message.contains("invalid size bound"));
+            }
+            other => panic!("unexpected error: {:?}", other),
+        }
     }
 }

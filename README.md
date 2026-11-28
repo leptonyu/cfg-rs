@@ -34,7 +34,8 @@ If you are new to this crate, read in this order:
 - Placeholder expansion like `${cfg.key}`: see [ConfigValue](enum.ConfigValue.html#placeholder-expression)
 - Random values under the `rand` feature (e.g. `configuration.get::<u8>("random.u8")`)
 - Refreshable values via [RefValue](struct.RefValue.html) and refreshable [Configuration](struct.Configuration.html)
-- Field-level validation via `#[validate(...)]` rules (range, length, not_empty, custom, regex)
+- Field-level validation via `#[validate(...)]` rules (range, length, bytes, not_empty, one_of, size, custom; regex under the opt-in `regex` feature)
+- Automatic wrapper unwrapping via `#[config(as_type = "...")]` and `ConfigUnwrap`
 - Pluggable sources with clear priority: see [register_source](struct.Configuration.html#method.register_source)[^priority]
 - No serde in the core; `serde_json` is pulled in only by the optional `json` feature
 
@@ -53,11 +54,11 @@ Built-in file parsers (enable via Cargo features):
 
 Other useful features:
 
-- `validate` (built-in): supports `#[validate(range)]`, `#[validate(length)]`, `#[validate(not_empty)]`, and `#[validate(custom = ...)]`
+- `validate` (built-in): supports `range`, `length`, `bytes`, `not_empty`, `one_of`, `size`, `custom`, and struct-level `custom` checks
 - `rand`: random value provider (e.g. `random.u8`, `random.string`)
 - `log`: minimal logging integration for value parsing
 - `coarsetime`: coarse time helpers for time-related values
-- `regex`: enables `#[validate(regex = ...)]` validator
+- `regex`: enables the `#[validate(regex = ...)]` rule. It is off by default; `full` turns it on. Cargo features are additive, so to keep regex validation off, list the parser features you need instead of `full`
 
 Tip: in application crates, define your own feature aliases (e.g. `full-config = ["cfg-rs/full"]`) so downstream users can enable capabilities consistently.
 
@@ -67,13 +68,13 @@ Add to your Cargo.toml with the features you need:
 
 ```toml
 [dependencies]
-cfg-rs = { version = "^1.0", features = ["toml"] }
+cfg-rs = { version = "^1.1", features = ["toml"] }
 ```
 
 For a batteries-included setup, use the convenience feature set:
 
 ```toml
-cfg-rs = { version = "^1.0", features = ["full"] }
+cfg-rs = { version = "^1.1", features = ["full"] }
 ```
 
 ## Example guide
@@ -132,7 +133,138 @@ Notes:
 
 - Placeholder expressions are value syntax, not a separate derive attribute.
 - Full derive attribute reference: [derive.FromConfig](derive.FromConfig.html)
-- Validation rules: `range`, `length`, `not_empty`, `custom`, `regex` (feature = `regex`)
+- Validation rules: `range`, `length`, `bytes`, `not_empty`, `one_of`, `size`, `custom`, `regex` (feature = `regex`)
+
+#### Field constraints
+
+`#[validate(...)]` checks run after parsing, so values coming from
+`default = ...` are checked too; `Option<T>` fields are checked only when a
+value is present.
+
+```rust
+use cfg_rs::*;
+
+#[derive(Debug, cfg_rs::FromConfig)]
+#[config(prefix = "app")]
+#[validate(custom = check_window)]
+struct AppCfg {
+    #[validate(range(min = 1, max = 65535))]
+    port: u16,
+    #[validate(length(min = 1, max = 64))]
+    #[validate(bytes(min = 1, max = 64))]
+    host: String,
+    #[config(default = "balanced")]
+    #[validate(one_of = ["fast", "balanced", "slow"])]
+    mode: String,
+    #[config(default = "64mb")]
+    #[validate(size(min = "1kb", max = "1gb"))]
+    cache: ByteSize,
+    start: u64,
+    end: u64,
+}
+
+fn check_window(cfg: &AppCfg) -> Result<(), String> {
+    if cfg.start > cfg.end {
+        return Err("start must be <= end".to_string());
+    }
+    Ok(())
+}
+```
+
+- `length` counts characters for strings and elements for collections;
+  `bytes` counts encoded bytes; `size` works on `ByteSize` and accepts the same
+  units as configuration values (`"1kb"`, `"64MiB"`).
+- `range`, `length`, `bytes` and `size` accept `min` and/or `max`.
+- `one_of` takes a string or an array of strings.
+- A `message = "..."` following a rule replaces the generated error text.
+- Struct-level `custom` receives `&Self` and runs after all fields are parsed,
+  which makes cross-field checks possible.
+
+The `regex` rule is opt-in through the `regex` feature. The convenience `full`
+feature enables it too; because Cargo features are additive, disable it by
+selecting the formats you need instead of `full`:
+
+```toml
+cfg-rs = { version = "^1.1", default-features = false, features = ["toml", "yaml"] }
+```
+
+Without the `regex` feature, a `regex = ...` rule is rejected at compile time
+and the `regex` crate is not built.
+
+#### Wrapper types with `as_type`
+
+When a field needs a dedicated parsing or validation type but the application
+only cares about the plain value, implement `ConfigUnwrap` for the wrapper and
+annotate the field:
+
+```rust
+use cfg_rs::*;
+
+struct Port(u16);
+
+impl FromConfig for Port {
+    fn from_config(
+        context: &mut ConfigContext<'_>,
+        value: Option<ConfigValue<'_>>,
+    ) -> Result<Self, ConfigError> {
+        let port = <u16 as FromConfig>::from_config(context, value)?;
+        if port == 0 {
+            return Err(ConfigError::ConfigParseError(
+                context.current_key(),
+                "port must be greater than zero".to_string(),
+            ));
+        }
+        Ok(Port(port))
+    }
+}
+
+impl ConfigUnwrap for Port {
+    type Inner = u16;
+
+    fn into_inner(self) -> u16 {
+        self.0
+    }
+}
+
+#[derive(Debug, cfg_rs::FromConfig)]
+struct AppCfg {
+    #[config(as_type = "Port")]
+    #[validate(range(min = 1, max = 65535))]
+    port: u16,
+}
+
+let cfg: AppCfg = cfg_rs::from_static_map!(AppCfg, { "port" => "8080" });
+assert_eq!(cfg.port, 8080);
+```
+
+The wrapper is parsed first, so its `FromConfig` checks and `default = ...`
+values apply, and `#[validate(...)]` then runs on the field's plain type.
+`Option<Wrapper>`, `Vec<Wrapper>` and maps are supported through blanket
+implementations; `FromStrHolder<T>` is a ready-made wrapper for any `FromStr`
+type.
+
+For a plain newtype that only delegates parsing, derive both macros:
+
+```rust
+use cfg_rs::*;
+
+#[derive(Debug, FromConfig, ConfigUnwrap)]
+struct PlainPort(u16);
+
+#[derive(Debug, FromConfig)]
+struct App {
+    #[config(as_type = "PlainPort")]
+    port: u16,
+}
+
+let app: App = from_static_map!(App, { "port" => "8080" });
+assert_eq!(app.port, 8080);
+```
+
+`#[derive(ConfigUnwrap)]` accepts structs with exactly one field (tuple or
+named), so the unwrapping implementation does not need to be written by hand.
+`#[derive(FromConfig)]` accepts single-field tuple structs by delegating to the
+inner type.
 
 ### 2) Source composition (simple -> complex)
 

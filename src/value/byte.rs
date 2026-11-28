@@ -5,6 +5,63 @@ use std::convert::TryFrom;
 #[derive(Debug, Clone, Copy)]
 pub struct ByteSize(u64);
 
+impl ByteSize {
+    /// Parses a byte size such as `"512"`, `"1kb"` or `"64MiB"`.
+    ///
+    /// Units are binary (1 kb = 1024 bytes) and case-insensitive. Both the
+    /// short and the IEC spellings are accepted: `b`, `kb`/`kib`, `mb`/`mib`,
+    /// `gb`/`gib`, `tb`/`tib` and `pb`/`pib`.
+    ///
+    /// # Example
+    /// ```rust
+    /// use cfg_rs::ByteSize;
+    ///
+    /// let size = ByteSize::parse("2MiB").unwrap();
+    /// assert_eq!(size.as_bytes(), 2 * 1024 * 1024);
+    /// assert!(ByteSize::parse("1.5gb").is_err());
+    /// ```
+    pub fn parse(input: &str) -> Result<Self, String> {
+        let v = input.trim();
+        if v.is_empty() {
+            return Err("byte size must not be empty".to_string());
+        }
+
+        let mut split = 0usize;
+        for (idx, c) in v.char_indices() {
+            if c.is_ascii_digit() {
+                split = idx + c.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if split == 0 {
+            return Err(format!("invalid byte size: {}", input));
+        }
+
+        let num = v[..split]
+            .parse::<u64>()
+            .map_err(|err| format!("invalid byte size: {}", err))?;
+        let unit = v[split..].trim().to_ascii_lowercase();
+        let mul = match unit.as_str() {
+            "" | "b" => 1,
+            "kb" | "kib" => 1024,
+            "mb" | "mib" => 1024u64.pow(2),
+            "gb" | "gib" => 1024u64.pow(3),
+            "tb" | "tib" => 1024u64.pow(4),
+            "pb" | "pib" => 1024u64.pow(5),
+            _ => return Err(format!("unknown byte size unit: {}", unit)),
+        };
+        num.checked_mul(mul)
+            .map(ByteSize)
+            .ok_or_else(|| "byte size overflow".to_string())
+    }
+
+    /// Returns the number of bytes.
+    pub fn as_bytes(&self) -> u64 {
+        self.0
+    }
+}
+
 impl std::ops::Deref for ByteSize {
     type Target = u64;
 
@@ -30,39 +87,7 @@ fn parse_byte_size_from_str(
     context: &mut ConfigContext<'_>,
     value: &str,
 ) -> Result<ByteSize, crate::err::ConfigError> {
-    let v = value.trim();
-    if v.is_empty() {
-        return Err(context.parse_error(value));
-    }
-
-    let mut split = 0usize;
-    for (idx, c) in v.char_indices() {
-        if c.is_ascii_digit() {
-            split = idx + c.len_utf8();
-        } else {
-            break;
-        }
-    }
-    if split == 0 {
-        return Err(context.parse_error(value));
-    }
-
-    let num = v[..split]
-        .parse::<u64>()
-        .map_err(crate::err::ConfigError::from_cause)?;
-    let unit = v[split..].trim().to_ascii_lowercase();
-    let mul = match unit.as_str() {
-        "" | "b" => 1,
-        "kb" => 1024,
-        "mb" => 1024u64.pow(2),
-        "gb" => 1024u64.pow(3),
-        "tb" => 1024u64.pow(4),
-        "pb" => 1024u64.pow(5),
-        _ => return Err(context.parse_error(value)),
-    };
-    num.checked_mul(mul)
-        .map(ByteSize)
-        .ok_or_else(|| context.parse_error(value))
+    ByteSize::parse(value).map_err(|_| context.parse_error(value))
 }
 
 impl FromValue for ByteSize {
@@ -207,9 +232,24 @@ mod test {
     fn byte_size_accessors() {
         let v = ByteSize(1024);
         assert_eq!(*v, 1024);
+        assert_eq!(v.as_bytes(), 1024);
         let n: usize = v.into();
         assert_eq!(n, 1024);
         let n64: u64 = v.into();
         assert_eq!(n64, 1024);
+    }
+
+    #[test]
+    fn byte_size_parse_supports_iec_units() {
+        assert_eq!(ByteSize::parse("1kib").unwrap().as_bytes(), 1024);
+        assert_eq!(ByteSize::parse("2MiB").unwrap().as_bytes(), 2 * 1024 * 1024);
+        assert_eq!(
+            ByteSize::parse(" 3 gb ").unwrap().as_bytes(),
+            3 * 1024 * 1024 * 1024
+        );
+        assert_eq!(ByteSize::parse("7").unwrap().as_bytes(), 7);
+        assert!(ByteSize::parse("").is_err());
+        assert!(ByteSize::parse("1.5gb").is_err());
+        assert!(ByteSize::parse("1xb").is_err());
     }
 }
