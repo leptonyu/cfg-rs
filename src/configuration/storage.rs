@@ -133,8 +133,9 @@ impl HashSource {
             .into_iter()
             .map(|child| join_name(key, child))
             .collect();
-        if let Some(count) = value.sub_int {
-            for index in 0..count {
+        // `sub_int` is the largest index written, not the element count.
+        if let Some(max) = value.sub_int {
+            for index in 0..=max {
                 children.push(join_index(key, index));
             }
         }
@@ -199,8 +200,9 @@ impl HashSource {
                 return Some(origin);
             }
         }
-        if let Some(count) = value.sub_int {
-            for index in 0..count {
+        // `sub_int` is the largest index written, not the element count.
+        if let Some(max) = value.sub_int {
+            for index in 0..=max {
                 let child_key = format!("{key}[{index}]");
                 if let Some(origin) = self.first_descendant_origin(&child_key) {
                     return Some(origin);

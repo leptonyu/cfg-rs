@@ -24,6 +24,16 @@ struct Root {
     map: BTreeMap<String, u8>,
 }
 
+#[derive(Debug, FromConfig)]
+struct Clients {
+    clients: Vec<Client>,
+}
+
+#[derive(Debug, FromConfig)]
+struct Client {
+    name: String,
+}
+
 fn config_with(pairs: &[(&str, &str)]) -> Configuration {
     let mut builder = Configuration::builder();
     for (key, value) in pairs {
@@ -318,6 +328,59 @@ fn unknown_keys_are_reported_at_the_unread_leaf() {
     assert!(!report.is_ok());
     assert_eq!(report.unknown.len(), 1);
     assert_eq!(report.unknown[0].path, "inner.typo");
+}
+
+#[test]
+fn unknown_keys_are_reported_in_single_element_vecs() {
+    let report = file_config(vec![("clients[0].name", "a"), ("clients[0].typo", "1")])
+        .get_report::<Clients>("");
+    assert!(!report.is_ok());
+    assert_eq!(report.unknown.len(), 1, "{:?}", report.unknown);
+    assert_eq!(report.unknown[0].path, "clients[0].typo");
+}
+
+#[test]
+fn unknown_keys_are_reported_in_the_last_vec_element() {
+    let report = file_config(vec![
+        ("clients[0].name", "a"),
+        ("clients[1].name", "b"),
+        ("clients[2].name", "c"),
+        ("clients[2].typo", "1"),
+    ])
+    .get_report::<Clients>("");
+    assert!(!report.is_ok());
+    assert_eq!(report.unknown.len(), 1, "{:?}", report.unknown);
+    assert_eq!(report.unknown[0].path, "clients[2].typo");
+    assert_eq!(
+        report.unknown[0]
+            .origin
+            .as_ref()
+            .map(|origin| origin.source.as_str()),
+        Some("file:test.yaml.[yaml,yml]")
+    );
+}
+
+#[test]
+fn unknown_key_origin_includes_the_last_vec_index() {
+    // `extra` is an unknown structural key whose only child is indexed, so its
+    // origin comes from `first_descendant_origin`, not from a direct value.
+    let report = file_config(vec![
+        ("clients[0].name", "a"),
+        ("clients[1].name", "b"),
+        ("clients[2].name", "c"),
+        ("clients[2].extra[0].x", "1"),
+    ])
+    .get_report::<Clients>("");
+    assert!(!report.is_ok());
+    assert_eq!(report.unknown.len(), 1, "{:?}", report.unknown);
+    assert_eq!(report.unknown[0].path, "clients[2].extra");
+    assert_eq!(
+        report.unknown[0]
+            .origin
+            .as_ref()
+            .map(|origin| origin.source.as_str()),
+        Some("file:test.yaml.[yaml,yml]")
+    );
 }
 
 #[test]
