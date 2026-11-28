@@ -355,3 +355,105 @@ fn inline_source_macro_is_usable_downstream() -> Result<(), ConfigError> {
     assert_eq!(config.get::<String>("hello.toml").unwrap(), "toml");
     Ok(())
 }
+
+#[test]
+fn parses_command_line_arguments() {
+    let config = Configuration::parse_args_from([
+        "--app.port=8080",
+        "--max-connections=8",
+        "--verbose",
+        "--name=",
+    ])
+    .unwrap();
+
+    assert_eq!(config.get::<u16>("app.port").unwrap(), 8080);
+    assert_eq!(config.get::<usize>("max_connections").unwrap(), 8);
+    assert!(config.get::<bool>("verbose").unwrap());
+    assert_eq!(config.get::<String>("name").unwrap(), "");
+}
+
+#[test]
+fn argument_source_follows_registration_order() {
+    let args_first = Configuration::builder()
+        .args_from(["--port=9000"])
+        .set("port", "8000")
+        .build()
+        .unwrap();
+    assert_eq!(args_first.get::<u16>("port").unwrap(), 9000);
+
+    let set_first = Configuration::builder()
+        .set("port", "8000")
+        .args_from(["--port=9000"])
+        .build()
+        .unwrap();
+    assert_eq!(set_first.get::<u16>("port").unwrap(), 8000);
+}
+
+#[test]
+fn duplicate_command_line_options_are_rejected() {
+    let error = match Configuration::builder()
+        .args_from(["--app-port=1", "--app_port=2"])
+        .build()
+    {
+        Ok(_) => panic!("expected a duplicate option error"),
+        Err(error) => error,
+    };
+
+    match error {
+        ConfigError::ConfigParseError(key, message) => {
+            assert_eq!(key, "app_port");
+            assert!(
+                message.contains("duplicate"),
+                "unexpected message: {message}"
+            );
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+struct PropertyArgs;
+
+impl cfg_rs::source::args::ArgsParser for PropertyArgs {
+    fn name(&self) -> &str {
+        "property"
+    }
+
+    fn parse(
+        &self,
+        args: &[String],
+        out: &mut cfg_rs::source::ConfigSourceBuilder<'_>,
+    ) -> Result<(), ConfigError> {
+        for arg in args {
+            if let Some(spec) = arg.strip_prefix("--property=") {
+                let (key, value) = spec.split_once('=').ok_or_else(|| {
+                    ConfigError::ConfigParseError(spec.to_owned(), "expected KEY=VALUE".to_owned())
+                })?;
+                out.set(key, value.to_owned());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn custom_argument_parser_is_supported() {
+    let config = Configuration::builder()
+        .args_with(PropertyArgs, ["--property=app.port=9000"])
+        .build()
+        .unwrap();
+
+    assert_eq!(config.get::<u16>("app.port").unwrap(), 9000);
+    assert_eq!(config.source_names(), vec!["property"]);
+}
+
+#[test]
+fn predefined_builder_registers_arguments_after_programmatic_values() {
+    let config = Configuration::with_predefined_builder()
+        .set("app.port", "8000")
+        .args_from(["--app.port=9000"])
+        .init()
+        .unwrap();
+
+    assert_eq!(config.get::<u16>("app.port").unwrap(), 8000);
+    assert!(config.source_names().contains(&"args"));
+}

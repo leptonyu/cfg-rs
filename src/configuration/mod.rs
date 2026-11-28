@@ -499,6 +499,97 @@ impl Configuration {
         ConfigurationBuilder::new()
     }
 
+    /// Create a configuration from the process command-line arguments.
+    ///
+    /// This reads `std::env::args_os().skip(1)` and parses `--KEY` and
+    /// `--KEY=VALUE` arguments with [`CliArgsParser`](crate::CliArgsParser).
+    /// The returned configuration contains only the argument source; combine
+    /// [`Configuration::builder`] with [`ConfigurationBuilder::args`] to layer
+    /// files and environment variables. This reads the real process arguments,
+    /// so use [`Configuration::parse_args_from`] in tests that pass their own
+    /// flags to the harness.
+    ///
+    /// # Example
+    ///
+    /// ```rust,no_run
+    /// use cfg_rs::*;
+    ///
+    /// let config = Configuration::parse_args().unwrap();
+    /// let port: u16 = config.get("port").unwrap();
+    /// ```
+    pub fn parse_args() -> Result<Self, ConfigError> {
+        Self::parse_args_from(std::env::args_os().skip(1))
+    }
+
+    /// Create a configuration from an explicit argument list.
+    ///
+    /// The default parser accepts `--KEY` and `--KEY=VALUE`; a single `-` in
+    /// the option name is rewritten to `_`, matching field names such as
+    /// `max_connections`. See [`ArgsSource`](crate::ArgsSource) for the full
+    /// grammar.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use cfg_rs::*;
+    ///
+    /// let config = Configuration::parse_args_from(["--max-connections=8"]).unwrap();
+    /// assert_eq!(config.get::<usize>("max_connections").unwrap(), 8);
+    /// ```
+    pub fn parse_args_from<I, S>(args: I) -> Result<Self, ConfigError>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<std::ffi::OsString>,
+    {
+        Self::builder().args_from(args).build()
+    }
+
+    /// Create a configuration from an explicit argument list with a custom
+    /// parser.
+    ///
+    /// The parser receives the arguments converted to UTF-8 and writes values
+    /// through [`ConfigSourceBuilder`](crate::source::ConfigSourceBuilder).
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use cfg_rs::*;
+    ///
+    /// struct KeyValue;
+    ///
+    /// impl ArgsParser for KeyValue {
+    ///     fn parse(
+    ///         &self,
+    ///         args: &[String],
+    ///         out: &mut source::ConfigSourceBuilder<'_>,
+    ///     ) -> Result<(), ConfigError> {
+    ///         for arg in args {
+    ///             if let Some((key, value)) =
+    ///                 arg.strip_prefix("--kv=").and_then(|value| value.split_once('='))
+    ///             {
+    ///                 out.set(key, value.to_owned());
+    ///             }
+    ///         }
+    ///         Ok(())
+    ///     }
+    /// }
+    ///
+    /// let config = Configuration::parse_args_with(
+    ///     KeyValue,
+    ///     ["--kv=app.port=8080"],
+    /// )
+    /// .unwrap();
+    /// assert_eq!(config.get::<u16>("app.port").unwrap(), 8080);
+    /// ```
+    pub fn parse_args_with<P, I, S>(parser: P, args: I) -> Result<Self, ConfigError>
+    where
+        P: source::args::ArgsParser,
+        I: IntoIterator<Item = S>,
+        S: Into<std::ffi::OsString>,
+    {
+        Self::builder().args_with(parser, args).build()
+    }
+
     /// Register key value manually.
     #[deprecated(
         since = "1.1.0",
@@ -692,6 +783,7 @@ impl Configuration {
     pub fn with_predefined_builder() -> PredefinedConfigurationBuilder {
         PredefinedConfigurationBuilder {
             memory: HashSource::new("fixed:FromProgram/CommandLineArgs"),
+            args: None,
             cargo: None,
             prefix: None,
             init: None,
@@ -785,6 +877,91 @@ impl ConfigurationBuilder {
         self
     }
 
+    /// Register the process command-line arguments as a source.
+    ///
+    /// The default parser accepts `--KEY` and `--KEY=VALUE`. Register this
+    /// source before files and environment variables to give command-line
+    /// values the highest priority.
+    ///
+    /// # Example
+    ///
+    /// ```rust,no_run
+    /// use cfg_rs::*;
+    ///
+    /// let config = Configuration::builder()
+    ///     .args()
+    ///     .file("app.toml")
+    ///     .build()
+    ///     .unwrap();
+    /// ```
+    pub fn args(self) -> Self {
+        self.args_from(std::env::args_os().skip(1))
+    }
+
+    /// Register an explicit argument list with the default parser.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use cfg_rs::*;
+    ///
+    /// let config = Configuration::builder()
+    ///     .args_from(["--app.port=8080"])
+    ///     .build()
+    ///     .unwrap();
+    /// assert_eq!(config.get::<u16>("app.port").unwrap(), 8080);
+    /// ```
+    pub fn args_from<I, S>(self, args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<std::ffi::OsString>,
+    {
+        self.source(source::args::ArgsSource::from_args(args))
+    }
+
+    /// Register an explicit argument list with a custom parser.
+    ///
+    /// See [`ArgsParser`](crate::ArgsParser) for the customization contract.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use cfg_rs::*;
+    ///
+    /// struct KeyValue;
+    ///
+    /// impl ArgsParser for KeyValue {
+    ///     fn parse(
+    ///         &self,
+    ///         args: &[String],
+    ///         out: &mut source::ConfigSourceBuilder<'_>,
+    ///     ) -> Result<(), ConfigError> {
+    ///         for arg in args {
+    ///             if let Some((key, value)) =
+    ///                 arg.strip_prefix("--kv=").and_then(|value| value.split_once('='))
+    ///             {
+    ///                 out.set(key, value.to_owned());
+    ///             }
+    ///         }
+    ///         Ok(())
+    ///     }
+    /// }
+    ///
+    /// let config = Configuration::builder()
+    ///     .args_with(KeyValue, ["--kv=app.port=8080"])
+    ///     .build()
+    ///     .unwrap();
+    /// assert_eq!(config.get::<u16>("app.port").unwrap(), 8080);
+    /// ```
+    pub fn args_with<P, I, S>(self, parser: P, args: I) -> Self
+    where
+        P: source::args::ArgsParser,
+        I: IntoIterator<Item = S>,
+        S: Into<std::ffi::OsString>,
+    {
+        self.source(source::args::ArgsSource::from_args_with(args, parser))
+    }
+
     /// Register a required config file; the parser is chosen by extension.
     pub fn file<P: Into<PathBuf>>(self, path: P) -> Self {
         let path = path.into();
@@ -824,6 +1001,7 @@ impl ConfigurationBuilder {
 #[allow(clippy::type_complexity, missing_debug_implementations)]
 pub struct PredefinedConfigurationBuilder {
     memory: HashSource,
+    args: Option<source::args::ArgsSource>,
     cargo: Option<Cargo>,
     prefix: Option<String>,
     init: Option<Box<dyn FnOnce(&Configuration) -> Result<(), ConfigError> + 'static>>,
@@ -867,6 +1045,75 @@ impl PredefinedConfigurationBuilder {
         self
     }
 
+    /// Register the process command-line arguments as a source.
+    ///
+    /// Arguments are registered after [`set`](PredefinedConfigurationBuilder::set)
+    /// values and before environment variables and files, so explicit
+    /// programmatic values still win while command-line arguments override the
+    /// environment.
+    ///
+    /// # Example
+    ///
+    /// ```rust,no_run
+    /// use cfg_rs::*;
+    ///
+    /// let config = Configuration::with_predefined_builder()
+    ///     .args()
+    ///     .init()
+    ///     .unwrap();
+    /// ```
+    pub fn args(mut self) -> Self {
+        self.args = Some(source::args::ArgsSource::from_process());
+        self
+    }
+
+    /// Register an explicit argument list with the default parser.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use cfg_rs::*;
+    ///
+    /// let config = Configuration::with_predefined_builder()
+    ///     .args_from(["--app.name=demo"])
+    ///     .init()
+    ///     .unwrap();
+    /// assert_eq!(config.get::<String>("app.name").unwrap(), "demo");
+    /// ```
+    pub fn args_from<I, S>(mut self, args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<std::ffi::OsString>,
+    {
+        self.args = Some(source::args::ArgsSource::from_args(args));
+        self
+    }
+
+    /// Register an explicit argument list with a custom parser.
+    ///
+    /// See [`ArgsParser`](crate::ArgsParser) for the customization contract.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use cfg_rs::*;
+    ///
+    /// let config = Configuration::with_predefined_builder()
+    ///     .args_with(CliArgsParser, ["--app.name=demo"])
+    ///     .init()
+    ///     .unwrap();
+    /// assert_eq!(config.get::<String>("app.name").unwrap(), "demo");
+    /// ```
+    pub fn args_with<P, I, S>(mut self, parser: P, args: I) -> Self
+    where
+        P: source::args::ArgsParser,
+        I: IntoIterator<Item = S>,
+        S: Into<std::ffi::OsString>,
+    {
+        self.args = Some(source::args::ArgsSource::from_args_with(args, parser));
+        self
+    }
+
     /// Set source from cargo build env. Macro [init_cargo_env](macro.init_cargo_env.html) will collect
     /// all `CARGO_PKG_*` env variables, and `CARGO_BIN_NAME` into configuration.
     ///
@@ -899,12 +1146,13 @@ impl PredefinedConfigurationBuilder {
     /// ## Predefined Sources.
     ///
     /// 0. Cargo Package Env Variables (Must be explicitly set by [set_cargo_env](struct.PredefinedConfigurationBuilder.html#method.set_cargo_env)).
-    /// 1. Customized by Programming or Commandline Args.[^f_default]
-    /// 2. Random Value (Auto enabled with feature `rand`).
-    /// 3. Environment Variable with Prefix `CFG`, referto [set_prefix_env](struct.PredefinedConfigurationBuilder.html#method.set_prefix_env) for details.[^f_default]
-    /// 4. Profiled File Source with Path, `${app.dir}/${app.name}-${app.profile}.EXT`. EXT: toml, json, yaml.[^f_file]
-    /// 5. File Source with Path, `${app.dir}/${app.name}.EXT`. EXT: toml, json, yaml.[^f_file]
-    /// 6. Customized Source Can be Registered by [Configuration::builder](struct.Configuration.html#method.builder).
+    /// 1. Customized by Programming.[^f_default]
+    /// 2. Command-line Arguments, when enabled by [args](PredefinedConfigurationBuilder::args), [args_from](PredefinedConfigurationBuilder::args_from) or [args_with](PredefinedConfigurationBuilder::args_with).
+    /// 3. Random Value (Auto enabled with feature `rand`).
+    /// 4. Environment Variable with Prefix `CFG`, referto [set_prefix_env](struct.PredefinedConfigurationBuilder.html#method.set_prefix_env) for details.[^f_default]
+    /// 5. Profiled File Source with Path, `${app.dir}/${app.name}-${app.profile}.EXT`. EXT: toml, json, yaml.[^f_file]
+    /// 6. File Source with Path, `${app.dir}/${app.name}.EXT`. EXT: toml, json, yaml.[^f_file]
+    /// 7. Customized Source Can be Registered by [Configuration::builder](struct.Configuration.html#method.builder).
     ///
     /// [^f_default]: Always be enabled.
     ///
@@ -924,18 +1172,23 @@ impl PredefinedConfigurationBuilder {
             config = config.add_source(cargo)?;
         }
 
-        // Layer 1, commandlines.
+        // Layer 1, programming.
         config = config.add_source(self.memory)?;
+
+        // Layer 2, command-line arguments.
+        if let Some(args) = self.args {
+            config = config.add_source(args)?;
+        }
 
         let option: SourceOption = config.get_predefined()?;
 
-        // Layer 2, random
+        // Layer 3, random
         #[cfg(feature = "rand")]
         if option.random.enabled {
             config = config.add_source(source::random::Random)?;
         }
 
-        // Layer 3, environment.
+        // Layer 4, environment.
         let prefix = self
             .prefix
             .or_else(|| config.get::<Option<String>>("env.prefix").ok().flatten())
@@ -948,7 +1201,7 @@ impl PredefinedConfigurationBuilder {
             cfg_log!(log::Level::Info, "Early initialization completed.");
         }
 
-        // Layer 4, profile file.
+        // Layer 5, profile file.
         let app = config.get_predefined::<AppConfig>()?;
         let mut path = PathBuf::new();
         if let Some(d) = app.dir {
@@ -960,7 +1213,7 @@ impl PredefinedConfigurationBuilder {
             config = register_files(config, &option, path, false)?;
         }
 
-        // Layer 5, file.
+        // Layer 6, file.
         path.push(app.name);
         config = register_files(config, &option, path, false)?;
 

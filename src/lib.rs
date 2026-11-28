@@ -163,6 +163,7 @@ mod value_ref;
 /// See the [`validate`] module for the helper functions.
 pub use cfg_derive::{ConfigUnwrap, FromConfig};
 pub use configuration::source;
+pub use configuration::source::args::{ArgsParser, ArgsSource, CliArgsParser};
 #[allow(unused_imports)]
 #[cfg(feature = "log")]
 pub use configuration::value::log as _;

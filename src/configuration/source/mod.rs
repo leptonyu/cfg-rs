@@ -13,6 +13,10 @@ pub mod key {
 pub use super::ManualSource;
 pub use memory::{ConfigSourceAdaptor, ConfigSourceBuilder};
 
+/// Command-line argument sources.
+pub mod args;
+pub use args::{ArgsParser, ArgsSource, CliArgsParser};
+
 pub(crate) mod cargo;
 pub(crate) mod environment;
 pub(crate) mod file;

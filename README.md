@@ -190,6 +190,45 @@ feature; `optional_file(...)` ignores a missing file. The older
 `Configuration::register_*` methods still work but are deprecated in favor of
 the builder.
 
+## Command-line arguments
+
+`Configuration::parse_args()` reads `std::env::args_os().skip(1)` and treats
+long options as configuration overrides:
+
+```rust,no_run
+use cfg_rs::*;
+
+fn main() -> Result<(), ConfigError> {
+    let config = Configuration::builder()
+        .args() // --app.port=8080 --verbose
+        .file("app.toml")
+        .build()?;
+    let port: u16 = config.get("app.port")?;
+    println!("{port}");
+    Ok(())
+}
+```
+
+| Command line | Config key |
+| --- | --- |
+| `--app.port=8080` | `app.port` |
+| `--max-connections=8` | `max_connections` |
+| `--verbose` | `verbose` = `true` |
+| `--name=` | `name` = `""` |
+| `--hosts[0]=a` | `hosts[0]` |
+
+Only `-` is rewritten to `_`; case and dots are preserved. Duplicate options,
+empty option names and non-UTF-8 arguments are errors, and `--` stops option
+parsing. Register `.args()` before other sources to give command-line values
+the highest priority, or use
+`Configuration::with_predefined_builder().args()` to add them to the predefined
+stack.
+
+Implement `ArgsParser` for a different syntax. `clap` users can implement
+`ConfigSource` for their typed CLI struct and pass it to `.source(...)`; see
+`examples/cli.rs` (`cargo run --example cli --features toml -- --port=9090`).
+The library itself does not depend on `clap`.
+
 ## Feature flags
 
 | Feature | Enables |
@@ -210,6 +249,7 @@ validation off, list the features you need instead of `full`.
 ## More
 
 - Placeholders: `${key}` and `${key:fallback}` inside string values.
+- Command-line arguments: `--KEY[=VALUE]` via `Configuration::parse_args()`.
 - Random values under `rand`: keys such as `random.u8` and `random.string`.
 - Refreshable values: `Configuration::refresh()` and `RefValue<T>`.
 - No serde in the core; only the optional `json` feature pulls in `serde_json`.

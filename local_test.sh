@@ -23,3 +23,4 @@ cargo run --example refresh
 cargo run --example watch --features yaml
 cargo run --example profile --features toml
 cargo run --example validate --features regex
+cargo run --example cli --features toml -- --port=9090 --max-connections=8 --verbose --name=cli-demo
