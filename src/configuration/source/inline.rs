@@ -32,6 +32,9 @@ pub fn inline_source_dispatch(
     content: &'static str,
 ) -> Result<HashSource, ConfigError> {
     let name = crate::__private::format!("inline:{}", path);
+    // Without a parser feature (e.g. bare `--features no_std`) every arm below
+    // is compiled out, so keep both parameters used to stay warning-free.
+    let _ = (&name, content);
     let Some((_, ext)) = path.rsplit_once('.') else {
         return Err(ConfigError::ConfigFileNotSupported(path.into()));
     };
