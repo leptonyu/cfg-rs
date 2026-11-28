@@ -176,7 +176,7 @@ pub fn validate_length<T: ValidateLength, F: Fn() -> String>(
         if len < min {
             return Err(ConfigError::ConfigParseError(
                 field(),
-                "length must be >= min".to_string(),
+                format!("length must be >= {min}"),
             ));
         }
     }
@@ -184,7 +184,7 @@ pub fn validate_length<T: ValidateLength, F: Fn() -> String>(
         if len > max {
             return Err(ConfigError::ConfigParseError(
                 field(),
-                "length must be <= max".to_string(),
+                format!("length must be <= {max}"),
             ));
         }
     }
@@ -247,7 +247,7 @@ pub fn validate_bytes<T: ValidateBytes, F: Fn() -> String>(
         if len < min {
             return Err(ConfigError::ConfigParseError(
                 field(),
-                "byte length must be >= min".to_string(),
+                format!("byte length must be >= {min}"),
             ));
         }
     }
@@ -255,7 +255,7 @@ pub fn validate_bytes<T: ValidateBytes, F: Fn() -> String>(
         if len > max {
             return Err(ConfigError::ConfigParseError(
                 field(),
-                "byte length must be <= max".to_string(),
+                format!("byte length must be <= {max}"),
             ));
         }
     }
@@ -273,7 +273,7 @@ pub fn validate_one_of<F: Fn() -> String>(
     } else {
         Err(ConfigError::ConfigParseError(
             field(),
-            format!("value must be one of {:?}", allowed),
+            format!("value must be one of {:?}, found {:?}", allowed, value),
         ))
     }
 }
@@ -289,25 +289,25 @@ pub fn validate_size<F: Fn() -> String>(
     max: Option<&str>,
 ) -> Result<(), ConfigError> {
     let bytes = value.as_bytes();
-    if let Some(min) = min {
-        let min = ByteSize::parse(min).map_err(|err| {
+    if let Some(min_text) = min {
+        let min = ByteSize::parse(min_text).map_err(|err| {
             ConfigError::ConfigParseError(field(), format!("invalid size bound: {}", err))
         })?;
         if bytes < min.as_bytes() {
             return Err(ConfigError::ConfigParseError(
                 field(),
-                "byte size must be >= min".to_string(),
+                format!("byte size must be >= {min_text}"),
             ));
         }
     }
-    if let Some(max) = max {
-        let max = ByteSize::parse(max).map_err(|err| {
+    if let Some(max_text) = max {
+        let max = ByteSize::parse(max_text).map_err(|err| {
             ConfigError::ConfigParseError(field(), format!("invalid size bound: {}", err))
         })?;
         if bytes > max.as_bytes() {
             return Err(ConfigError::ConfigParseError(
                 field(),
-                "byte size must be <= max".to_string(),
+                format!("byte size must be <= {max_text}"),
             ));
         }
     }

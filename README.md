@@ -72,6 +72,8 @@ assert_eq!(app.port, 8080);
 | `#[config(name = "listen_port")]` | Read the value from a different key |
 | `#[config(default = ...)]` | Fallback when the key is missing |
 | `#[config(as_type = "Wrapper")]` | Parse through a wrapper, store the plain value |
+| `#[config(retired = "old")]` | Report a removed key (or a list of keys) |
+| `#[config(renamed_from = "old.key")]` | Read an old absolute key and warn |
 | `#[validate(...)]` | Reject invalid values after parsing |
 
 ### Defaults, renames and placeholders
@@ -127,8 +129,12 @@ fn check_window(cfg: &ServerCfg) -> Result<(), String> {
 - `range`, `length`, `bytes` and `size` accept `min` and/or `max`; `length`
   counts characters (or elements), while `bytes` counts encoded bytes.
 - A `message = "..."` after a rule replaces the generated error text.
+  `show_value` in the same `#[validate(...)]` list adds the actual value with
+  `{:?}` to the message, e.g. `#[validate(range(min = 1, max = 10), show_value)]`.
 - `Option<T>` is checked only when present. Struct-level `custom` runs after
-  every field has been parsed, which supports cross-field checks.
+  every field has been parsed, which supports cross-field checks. Use
+  `#[validate(custom_issues = path)]` with `fn(&Self, &mut IssueSink<'_>)` to
+  report several errors and warnings instead of only the first one.
 
 ### Wrapper types
 
@@ -207,6 +213,107 @@ fn main() -> Result<(), ConfigError> {
 feature; `optional_file(...)` ignores a missing file. The older
 `Configuration::register_*` methods still work but are deprecated in favor of
 the builder.
+
+## Strict loading
+
+Lenient loading silently drops what it cannot understand: unknown keys are
+ignored, a scalar at a section key is skipped, and a section whose required child
+is missing can turn an `Option<T>` into `None`. Strict loading makes a successful
+load mean the configuration was actually read:
+
+```rust,no_run
+use cfg_rs::*;
+
+#[derive(Debug, FromConfig)]
+#[config(prefix = "")]
+struct App {
+    port: u16,
+    #[config(default = "localhost")]
+    host: String,
+}
+
+fn main() -> Result<(), ConfigError> {
+    let config = Configuration::with_predefined_builder()
+        .args()
+        .strict(Strict::default().allow_key(["help", "version"]))
+        .init()?;
+
+    let report = config.get_predefined_report::<App>();
+    for error in &report.errors {
+        eprintln!("{error}");
+    }
+    for unknown in &report.unknown {
+        eprintln!("unknown key {} from {:?}", unknown.path, unknown.origin);
+    }
+    let app = report.value.ok_or_else(|| ConfigError::ConfigNotFound("app".into()))?;
+    println!("{}:{}", app.host, app.port);
+    Ok(())
+}
+```
+
+`Strict` controls presence-aware `Option<T>` (`presence`), struct/sequence/
+mapping/scalar shape checks (`shapes`), and unknown-key severity
+(`unknown_keys`), plus `allow_keys` / `allow_prefixes`. The default unknown-key
+policy denies unknown keys in files, argv and inline sources, warns for
+environment variables, and allows cargo/programmatic/random keys. Override one
+kind with `.source(SourceKind::Env, Severity::Deny)`.
+
+| Entry point | Presence | Shape | Collects all errors | Unknown keys |
+| --- | --- | --- | --- | --- |
+| `get::<T>(key)` | policy | policy | no | no (lookup) |
+| `get_predefined::<T>()` | policy | policy | no, first error | yes, first error |
+| `get_report::<T>(key)` | yes | yes | yes | yes |
+| `get_predefined_report::<T>()` | yes | yes | yes | yes |
+
+The report entry points use `Strict::default()` when no policy was configured.
+A report only covers its scope: `get_report` checks keys under its key and
+`get_predefined_report` checks keys under `T::prefix()`. Disjoint prefixes are
+therefore the supported way to load several configuration types; keys outside
+every loaded scope are not checked.
+
+`ConfigReport::value` is `Some` only when the load is clean. `errors` contains
+parse, shape, and validation failures; `warnings` contains non-fatal findings
+such as retired or renamed keys; and `unknown` contains unknown keys with their
+effective severity and first writer. Warnings and `Warn`-level unknown keys do
+not make `is_ok()` false.
+
+Removed and renamed keys are declarative, so consumer tombstones can go away:
+
+```rust,ignore
+#[derive(Debug, FromConfig)]
+#[config(prefix = "")]
+struct App {
+    #[config(retired = "old", message = "move it to the new section")]
+    _old: (),
+    #[config(retired = ["console"], level = "warn")]
+    _removed: (),
+    #[config(renamed_from = "paths.old_dir")]
+    dir: String,
+}
+```
+
+`retired` accepts one key or a list of keys; `level` is `"error"` (the default),
+`"warn"`, or `"allow"`. `renamed_from` takes an absolute key from the
+configuration root. Retired keys are marked as read, so strict mode does not also
+report them as unknown.
+
+Without a `.strict(...)` policy the permissive behavior is unchanged. The 1.2
+diagnostic corrections apply in both modes: `ConfigTypeMismatch` renders the
+expected and found types in the right order, primitive parse causes name the key,
+and validation messages state the configured bound or rejected value.
+
+| | 1.2 | 2.0 |
+| --- | --- | --- |
+| Strict checks | opt-in via `.strict(...)` | on by default |
+| Absent `Option<T>` | permissive fallbacks unless strict | `None` |
+| Wrong container shape | ignored unless strict | error |
+| Unknown keys | ignored unless strict | denied in files/argv/inline, warned for env |
+| `ConfigError` variants | unchanged | `Multiple`/`InvalidDefault` may be added |
+
+Strict mode is a per-load guarantee, not a substitute for environment-dependent
+checks that only the consumer can make. See
+`docs/cfg-rs-strict-validation-design.md` for the full contract and the known
+limitations.
 
 ## Command-line arguments
 
@@ -320,6 +427,8 @@ Two constraints to know about:
 - Command-line arguments: `--KEY[=VALUE]` via `Configuration::parse_args()`.
 - Random values under `rand`: keys such as `random.u8` and `random.string`.
 - Refreshable values: `Configuration::refresh()` and `RefValue<T>`.
+- Strict loading: `Strict`, `get_report`, `get_predefined_report`, and
+  retired/renamed keys.
 - No serde in the core; only the optional `json` feature pulls in `serde_json`.
 
 ## Examples

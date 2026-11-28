@@ -84,6 +84,31 @@ pub enum RandValue {
 }
 
 impl ConfigValue<'_> {
+    /// Human readable type name used in shape diagnostics.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            ConfigValue::StrRef(_) | ConfigValue::Str(_) => "String",
+            ConfigValue::Int(_) => "Integer",
+            ConfigValue::Float(_) => "Float",
+            ConfigValue::Bool(_) => "Bool",
+            #[cfg(feature = "rand")]
+            ConfigValue::Rand(_) => "Random",
+        }
+    }
+
+    /// `true` when this is an empty string value.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn is_empty_str(&self) -> bool {
+        match self {
+            ConfigValue::StrRef(value) => value.is_empty(),
+            ConfigValue::Str(value) => value.is_empty(),
+            _ => false,
+        }
+    }
+
     pub(crate) fn clone_static(&self) -> ConfigValue<'static> {
         match self {
             ConfigValue::StrRef(v) => ConfigValue::Str(v.to_string()),
@@ -184,11 +209,38 @@ impl<V: FromConfig> FromConfig for Result<V, ConfigError> {
     }
 }
 
+fn is_empty_value_error(error: &ConfigError, key: &str) -> bool {
+    match error {
+        ConfigError::ConfigNotFound(found) => found == key,
+        ConfigError::ConfigParseError(found, message) => found == key && message == "empty value",
+        _ => false,
+    }
+}
+
 impl<V: FromConfig> FromConfig for Option<V> {
     fn from_config(
         context: &mut ConfigContext<'_>,
         value: Option<ConfigValue<'_>>,
     ) -> Result<Self, ConfigError> {
+        if context.strict_presence() {
+            let present = context.is_present();
+            if !present && !context.has_field_default() {
+                return Ok(None);
+            }
+            // An explicit empty value stays "explicit": a field default must not
+            // turn `opt: ""` into `Some(default)`. An absent key with a default
+            // keeps using it, as it does in the permissive path.
+            let parsed = if present {
+                context.without_field_default(|context| V::from_config(context, value))
+            } else {
+                V::from_config(context, value)
+            };
+            return match parsed {
+                // "empty value at this key", e.g. `opt.port = ""`
+                Err(error) if is_empty_value_error(&error, context.current_key_str()) => Ok(None),
+                other => other.map(Some),
+            };
+        }
         match V::from_config(context, value) {
             Err(ConfigError::ConfigNotFound(_)) => Ok(None),
             Err(err) => Err(err),
@@ -198,20 +250,56 @@ impl<V: FromConfig> FromConfig for Option<V> {
 }
 
 impl<V: FromConfig> FromConfig for Vec<V> {
-    #[inline]
     fn from_config(
         context: &mut ConfigContext<'_>,
-        _: Option<ConfigValue<'_>>,
+        value: Option<ConfigValue<'_>>,
     ) -> Result<Self, ConfigError> {
-        let mut vs = vec![];
-        let list = context.collect_keys();
-        if let Some(v) = list.int_key {
-            for i in 0..v {
-                vs.push(context.do_parse_config(i, None, &mut HashSet::new())?);
+        if context.strict_shapes() {
+            if let Some(value) = &value {
+                if !value.is_empty_str() {
+                    return Err(context.shape_mismatch("sequence", value.type_name()));
+                }
             }
+            if context.has_named_children() {
+                return Err(context.shape_mismatch("sequence", "mapping"));
+            }
+        }
+        let mut vs = vec![];
+        let mut failed = false;
+        if let Some(count) = context.collect_keys().int_key {
+            for i in 0..count {
+                match context.do_parse_config::<V, _>(i, None, &mut HashSet::new()) {
+                    Ok(value) => vs.push(value),
+                    Err(error) => {
+                        context.note_error(error)?;
+                        failed = true;
+                    }
+                }
+            }
+        }
+        if failed {
+            return Err(context.reported());
         }
         Ok(vs)
     }
+}
+
+fn check_map_shape(
+    context: &ConfigContext<'_>,
+    value: Option<&ConfigValue<'_>>,
+) -> Result<(), ConfigError> {
+    if !context.strict_shapes() {
+        return Ok(());
+    }
+    if let Some(value) = value {
+        if !value.is_empty_str() {
+            return Err(context.shape_mismatch("mapping", value.type_name()));
+        }
+    }
+    if context.has_indexed_children() {
+        return Err(context.shape_mismatch("mapping", "sequence"));
+    }
+    Ok(())
 }
 
 #[cfg(cfg_rs_std)]
@@ -219,15 +307,28 @@ macro_rules! impl_map_hash {
     // Accept forms like `HashMap::new` or `HashMap::with_hasher(Default::default())`
     ($name:ident :: $($ctor:tt)+) => {
         impl<V: FromConfig, S: core::hash::BuildHasher + Default> FromConfig for $name<String, V, S> {
-            #[inline]
             fn from_config(
                 context: &mut ConfigContext<'_>,
-                _: Option<ConfigValue<'_>>,
+                value: Option<ConfigValue<'_>>,
             ) -> Result<Self, ConfigError> {
+                check_map_shape(context, value.as_ref())?;
                 let mut vs = $name:: $($ctor)+;
-                let list = context.collect_keys();
-                for k in list.str_key {
-                    vs.insert(k.to_string(), context.parse_config(k, None)?);
+                let mut keys: Vec<&str> = context.collect_keys().str_key.into_iter().collect();
+                keys.sort_unstable();
+                let mut failed = false;
+                for k in keys {
+                    match context.parse_config::<V>(k, None) {
+                        Ok(value) => {
+                            vs.insert(k.to_string(), value);
+                        }
+                        Err(error) => {
+                            context.note_error(error)?;
+                            failed = true;
+                        }
+                    }
+                }
+                if failed {
+                    return Err(context.reported());
                 }
                 Ok(vs)
             }
@@ -242,15 +343,28 @@ macro_rules! impl_map {
     // Accept forms like `HashMap::new` or `HashMap::with_hasher(Default::default())`
     ($name:ident :: $($ctor:tt)+) => {
         impl<V: FromConfig> FromConfig for $name<String, V> {
-            #[inline]
             fn from_config(
                 context: &mut ConfigContext<'_>,
-                _: Option<ConfigValue<'_>>,
+                value: Option<ConfigValue<'_>>,
             ) -> Result<Self, ConfigError> {
+                check_map_shape(context, value.as_ref())?;
                 let mut vs = $name:: $($ctor)+;
-                let list = context.collect_keys();
-                for k in list.str_key {
-                    vs.insert(k.to_string(), context.parse_config(k, None)?);
+                let mut keys: Vec<&str> = context.collect_keys().str_key.into_iter().collect();
+                keys.sort_unstable();
+                let mut failed = false;
+                for k in keys {
+                    match context.parse_config::<V>(k, None) {
+                        Ok(value) => {
+                            vs.insert(k.to_string(), value);
+                        }
+                        Err(error) => {
+                            context.note_error(error)?;
+                            failed = true;
+                        }
+                    }
+                }
+                if failed {
+                    return Err(context.reported());
                 }
                 Ok(vs)
             }
@@ -269,6 +383,17 @@ pub trait FromValue: Sized {
 
     #[inline]
     fn empty_value(context: &mut ConfigContext<'_>) -> Result<Self, ConfigError> {
+        if context.strict_mode() {
+            if let Some(result) =
+                context.parse_default(|context, default| Self::from_value(context, default))
+            {
+                return result;
+            }
+            return Err(ConfigError::ConfigParseError(
+                context.current_key(),
+                "empty value".to_string(),
+            ));
+        }
         Err(context.not_found())
     }
 }
@@ -280,6 +405,9 @@ impl<V: FromValue> FromConfig for V {
         value: Option<ConfigValue<'_>>,
     ) -> Result<Self, ConfigError> {
         match value {
+            None if context.strict_shapes() && context.has_children() => {
+                Err(context.shape_mismatch("scalar", context.children_kind()))
+            }
             None => Err(context.not_found()),
             Some(ConfigValue::Str(v)) if v.is_empty() => Self::empty_value(context),
             Some(ConfigValue::StrRef("")) => Self::empty_value(context),
@@ -360,9 +488,10 @@ macro_rules! impl_str_value {
     ($($x:ident),+) => {$(
 impl FromStringValue for $x {
     #[inline]
-    fn from_str_value(_: &mut ConfigContext<'_>, value: &str) -> Result<Self, ConfigError> {
+    #[allow(unreachable_code)]
+    fn from_str_value(context: &mut ConfigContext<'_>, value: &str) -> Result<Self, ConfigError> {
         use core::str::FromStr;
-        <$x>::from_str(value).map_err(ConfigError::from_cause)
+        <$x>::from_str(value).map_err(|error| context.parse_cause(error))
     }
 }
             )+}
@@ -408,9 +537,9 @@ impl<V: FromStr<Err = E> + 'static, E: core::error::Error + 'static> FromStringV
     for ConfigFromStr<V>
 {
     #[inline]
-    fn from_str_value(_: &mut ConfigContext<'_>, value: &str) -> Result<Self, ConfigError> {
+    fn from_str_value(context: &mut ConfigContext<'_>, value: &str) -> Result<Self, ConfigError> {
         Ok(ConfigFromStr(
-            V::from_str(value).map_err(ConfigError::from_cause)?,
+            V::from_str(value).map_err(|error| context.parse_cause(error))?,
         ))
     }
 }
@@ -419,12 +548,13 @@ macro_rules! impl_integer {
     ($($x:ident),+) => {$(
 impl FromValue for $x {
     #[inline]
+    #[allow(unreachable_code)]
     fn from_value(context: &mut ConfigContext<'_>, value: ConfigValue<'_>) -> Result<Self, ConfigError> {
         use core::convert::TryFrom;
         match value {
-            ConfigValue::StrRef(s) => Ok(s.parse::<$x>().map_err(ConfigError::from_cause)?),
-            ConfigValue::Str(s) => Ok(s.parse::<$x>().map_err(ConfigError::from_cause)?),
-            ConfigValue::Int(s) => Ok($x::try_from(s).map_err(ConfigError::from_cause)?),
+            ConfigValue::StrRef(s) => Ok(s.parse::<$x>().map_err(|error| context.parse_cause(error))?),
+            ConfigValue::Str(s) => Ok(s.parse::<$x>().map_err(|error| context.parse_cause(error))?),
+            ConfigValue::Int(s) => Ok($x::try_from(s).map_err(|error| context.parse_cause(error))?),
             ConfigValue::Float(s) => Ok(check_f64(context, s)? as $x),
             _ => Err(context.type_mismatch::<$x>(&value)),
         }
@@ -452,8 +582,8 @@ impl FromValue for $x {
     #[allow(trivial_numeric_casts)]
     fn from_value(context: &mut ConfigContext<'_>, value: ConfigValue<'_>) -> Result<Self, ConfigError> {
         match value {
-            ConfigValue::StrRef(s) => Ok(s.parse::<$x>().map_err(ConfigError::from_cause)?),
-            ConfigValue::Str(s) => Ok(s.parse::<$x>().map_err(ConfigError::from_cause)?),
+            ConfigValue::StrRef(s) => Ok(s.parse::<$x>().map_err(|error| context.parse_cause(error))?),
+            ConfigValue::Str(s) => Ok(s.parse::<$x>().map_err(|error| context.parse_cause(error))?),
             ConfigValue::Int(s) => Ok(s as $x),
             ConfigValue::Float(s) => Ok(check_f64(context, s)? as $x),
             _ => Err(context.type_mismatch::<$x>(&value)),

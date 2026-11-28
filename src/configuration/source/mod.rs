@@ -30,7 +30,6 @@ pub(crate) mod cargo;
 pub(crate) mod environment;
 #[cfg(cfg_rs_std)]
 pub(crate) mod file;
-pub(crate) mod inline;
 pub(crate) mod memory;
 #[doc(hidden)]
 #[cfg(feature = "rand")]

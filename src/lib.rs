@@ -162,6 +162,53 @@ mod value_ref;
 /// }
 /// ```
 ///
+/// * `#[config(retired = "old.key", level = "warn", message = "...")]`
+///
+/// Declares that a key, or a list of keys, was removed. The field must have type
+/// `()`; it is skipped during parsing and initialized to `()`.
+///
+/// When a retired key is present, the load reports `message`, which defaults to
+/// `"removed key"`, at the severity given by `level`:
+///
+/// * `"error"` (the default, `"deny"` is accepted as an alias) fails the load.
+/// * `"warn"` records a warning without failing the load.
+/// * `"allow"` only marks the key as read.
+///
+/// Retired keys are marked as read, so they are not reported again as unknown
+/// keys. A retired field cannot also use `default`, `as_type`, `validate`, or
+/// `renamed_from`; those combinations are rejected at compile time.
+///
+/// ```ignore,rust
+/// #[derive(FromConfig)]
+/// struct App {
+///     #[config(retired = "old", message = "move it to the new section")]
+///     _old: (),
+///     #[config(retired = ["console", "log_level"], level = "warn")]
+///     _removed: (),
+/// }
+/// ```
+///
+/// * `#[config(renamed_from = "old.absolute.key")]`
+///
+/// Reads the old key when the new field key is absent and reports a warning. If
+/// both keys are present the load fails. The old key is absolute (from the
+/// configuration root), not relative to the struct prefix. `renamed_from` cannot
+/// be combined with `as_type`.
+///
+/// ```ignore,rust
+/// #[derive(FromConfig)]
+/// struct App {
+///     #[config(renamed_from = "paths.old_dir")]
+///     dir: String,
+/// }
+/// ```
+///
+/// Retired and renamed keys report through warnings and the strict error sink, so
+/// [`Configuration::get_predefined_report`] exposes them programmatically. Without
+/// a strict policy, warnings are logged, error-level retired keys still fail the
+/// load, and [`Configuration::get_predefined`] continues to return only the first
+/// error.
+///
 /// # Validation Attribute
 ///
 /// `#[validate(...)]` enforces constraints on parsed values. The following
@@ -171,7 +218,12 @@ mod value_ref;
 /// * `length(min = ..., max = ...)` for character/element counts.
 /// * `bytes(min = ..., max = ...)` for encoded (UTF-8) byte lengths.
 /// * `not_empty`.
-/// * `one_of = ["a", "b"]` (or a single string) for allowed values.
+/// * `one_of = ["a", "b"]` (or a single string) for allowed values; the message
+///   names the rejected value.
+/// * `show_value` in the same `#[validate(...)]` list as a rule adds the actual
+///   value with `{:?}` to that rule's message. The field type must implement
+///   `Debug`, and at most one `show_value` may follow each rule:
+///   `#[validate(range(min = 1, max = 10), show_value)]`.
 /// * `size(min = "...", max = "...")` for [`ByteSize`] bounds such as `"1KiB"`.
 /// * `regex = "..."` under the opt-in `regex` feature (also enabled by
 ///   `full`), checked at compile time when the pattern is a literal. Without
@@ -179,10 +231,42 @@ mod value_ref;
 /// * `custom = path`, a `fn(&T) -> Result<(), String>` validator.
 ///
 /// A `message = "..."` after a rule replaces the generated error text.
+///
 /// Struct-level `#[validate(custom = path)]` runs `fn(&Self) -> Result<(), String>`
 /// after every field has been parsed, which supports cross-field checks.
+/// `#[validate(custom_issues = path)]` runs `fn(&Self, &mut IssueSink<'_>)`
+/// instead and can report several errors and warnings with paths. It is only
+/// valid at the struct level.
 ///
 /// See the [`validate`] module for the helper functions.
+///
+/// # Strict loading
+///
+/// The derive records every key it reads. When a load uses a [`Strict`] policy,
+/// that read set lets report entry points reject unknown keys, distinguish an
+/// absent optional section from an invalid one, and check container shapes. The
+/// report entry points collect every field, rule, and element failure in one
+/// pass instead of stopping at the first one.
+///
+/// ```rust
+/// use cfg_rs::*;
+///
+/// #[derive(Debug, FromConfig)]
+/// struct App {
+///     port: u16,
+/// }
+///
+/// let config = Configuration::builder()
+///     .set("port", "8080")
+///     .strict(Strict::default())
+///     .build()
+///     .unwrap();
+/// let report = config.get_report::<App>("");
+/// assert!(report.is_ok(), "{report:?}");
+/// ```
+///
+/// See [`Strict`], [`Configuration::get_report`], and the README section on
+/// strict loading for the full policy.
 pub use cfg_derive::{ConfigUnwrap, FromConfig};
 #[cfg(cfg_rs_std)]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
@@ -203,6 +287,9 @@ pub use configuration::value::{ByteSize, ConfigFromStr, ConfigValue, FromStringV
 #[deprecated(since = "1.2.0", note = "renamed to `ConfigFromStr`")]
 pub type FromStrHolder<V> = ConfigFromStr<V>;
 
+pub use configuration::strict::{
+    ConfigIssue, ConfigReport, IssueSink, Origin, Severity, SourceKind, Strict, UnknownKey,
+};
 pub use configuration::{
     ConfigContext, Configuration, ConfigurationBuilder, FromConfig, FromConfigWithPrefix,
 };
@@ -216,7 +303,7 @@ pub use value_ref::RefValue;
 #[doc(hidden)]
 pub use configuration::source::cargo::Cargo;
 #[doc(hidden)]
-pub use configuration::source::inline::{inline_source_config, inline_source_dispatch};
+pub use configuration::{inline_source_config, inline_source_dispatch};
 
 #[cfg(cfg_rs_std)]
 pub(crate) use sys::Mutex;

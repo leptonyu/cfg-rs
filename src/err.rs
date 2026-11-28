@@ -1,7 +1,7 @@
 use alloc::boxed::Box;
 use alloc::string::String;
 use core::error::Error;
-use core::fmt::Display;
+use core::fmt::{Display, Formatter};
 
 #[cfg(cfg_rs_std)]
 use std::path::PathBuf;
@@ -32,6 +32,9 @@ pub enum ConfigError {
     /// Config not found when parsing placeholder.
     ConfigRecursiveNotFound(String),
     /// Config type mismatch.
+    ///
+    /// The fields are the key, the type that was found, and the type that was
+    /// expected; the `Display` output renders `expected <expected>, found <found>`.
     ConfigTypeMismatch(String, &'static str, &'static str),
     /// Config parse error.
     ConfigParseError(String, String),
@@ -48,6 +51,9 @@ pub enum ConfigError {
     /// Lock failed.
     LockPoisoned,
     /// Config parse error with other error.
+    ///
+    /// Primitive `FromStr` failures are wrapped in a keyed cause, so the
+    /// `Display` output names the key even though the variant stays unchanged.
     ConfigCause(Box<dyn Error + 'static>),
 }
 
@@ -59,11 +65,40 @@ impl ConfigError {
     }
 }
 
+/// A parse cause that remembers which key produced it.
+///
+/// Primitive `FromStr` failures have no key of their own. Wrapping the cause
+/// keeps the public [`ConfigError::ConfigCause`] variant (and pattern matches on
+/// it) unchanged while the rendered message names the key.
+#[derive(Debug)]
+pub(crate) struct KeyedCause {
+    key: String,
+    cause: Box<dyn Error + 'static>,
+}
+
+impl KeyedCause {
+    #[inline]
+    pub(crate) fn new<E: Error + 'static>(key: String, cause: E) -> Self {
+        Self {
+            key,
+            cause: Box::new(cause),
+        }
+    }
+}
+
+impl Display for KeyedCause {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+        write!(f, "for key '{}': {}", self.key, self.cause)
+    }
+}
+
+impl Error for KeyedCause {}
+
 impl Error for ConfigError {}
 
 impl Display for ConfigError {
     #[inline]
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         match self {
             ConfigError::ConfigNotFound(key) => {
                 write!(f, "Configuration not found: {}", key)
@@ -71,7 +106,7 @@ impl Display for ConfigError {
             ConfigError::ConfigRecursiveNotFound(key) => {
                 write!(f, "Configuration recursive not found: {}", key)
             }
-            ConfigError::ConfigTypeMismatch(key, expected, found) => {
+            ConfigError::ConfigTypeMismatch(key, found, expected) => {
                 write!(
                     f,
                     "Configuration type mismatch for key '{}': expected {}, found {}",
@@ -189,7 +224,7 @@ mod tests {
 
     #[test]
     fn display_config_type_mismatch() {
-        let e = ConfigError::ConfigTypeMismatch("app.port".into(), "u16", "String");
+        let e = ConfigError::ConfigTypeMismatch("app.port".into(), "String", "u16");
         assert_eq!(
             format!("{}", e),
             "Configuration type mismatch for key 'app.port': expected u16, found String"

@@ -16,6 +16,7 @@ pub(crate) struct HashValue {
     pub(crate) sub_str: HashSet<String>,
     pub(crate) sub_int: Option<usize>,
     pub(crate) value: Option<ConfigValue<'static>>,
+    pub(crate) origin: Option<u32>,
 }
 
 /// Config source builder.
@@ -23,6 +24,7 @@ pub(crate) struct HashValue {
 pub struct ConfigSourceBuilder<'a> {
     key: Vec<String>,
     map: &'a mut HashMap<String, HashValue>,
+    origin: Option<u32>,
     count: usize,
 }
 
@@ -33,13 +35,15 @@ impl HashValue {
             sub_str: HashSet::new(),
             sub_int: None,
             value: None,
+            origin: None,
         }
     }
 
     #[inline]
-    fn push_val<V: Into<ConfigValue<'static>>>(&mut self, val: V) {
+    fn push_val<V: Into<ConfigValue<'static>>>(&mut self, val: V, origin: Option<u32>) {
         if self.value.is_none() {
             self.value = Some(val.into());
+            self.origin = origin;
         }
     }
 
@@ -60,10 +64,11 @@ impl HashValue {
 }
 
 impl<'a> ConfigSourceBuilder<'a> {
-    pub(crate) fn new(map: &'a mut HashMap<String, HashValue>) -> Self {
+    pub(crate) fn new(map: &'a mut HashMap<String, HashValue>, origin: Option<u32>) -> Self {
         Self {
             key: vec![],
             map,
+            origin,
             count: 0,
         }
     }
@@ -142,10 +147,11 @@ impl ConfigSourceBuilder<'_> {
     #[inline]
     pub fn insert<V: Into<ConfigValue<'static>>>(&mut self, value: V) {
         self.count += 1;
+        let origin = self.origin;
         self.map
             .entry(self.curr())
             .or_insert_with(HashValue::new)
-            .push_val(value);
+            .push_val(value, origin);
     }
 
     pub(crate) fn count(&self) -> usize {
@@ -231,8 +237,8 @@ mod tests {
         hv.push_key(&PartialKey::Str("abc"));
         hv.push_key(&PartialKey::Int(2));
         hv.push_key(&PartialKey::Int(1));
-        hv.push_val("val");
-        hv.push_val("should_not_overwrite");
+        hv.push_val("val", None);
+        hv.push_val("should_not_overwrite", None);
         assert!(hv.sub_str.contains("abc"));
         assert_eq!(hv.sub_int, Some(2));
         match hv.value {
