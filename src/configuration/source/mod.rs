@@ -218,7 +218,6 @@ mod extra_tests {
     }
 
     #[cfg(cfg_rs_std)]
-    #[cfg(cfg_rs_std)]
     #[test]
     fn register_by_ext_rejects_missing_extension() {
         let path = PathBuf::from("target/no_extension_here");
