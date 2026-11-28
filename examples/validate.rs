@@ -42,14 +42,13 @@ fn check_app(cfg: &AppCfg) -> Result<(), String> {
 }
 
 fn main() -> Result<(), ConfigError> {
-    let cfg = Configuration::new()
-        .register_kv("inline")
+    let cfg = Configuration::builder()
         .set("app.port", "8080")
         .set("app.host", "localhost")
         .set("app.user", "user_1")
         .set("app.email", "user@example.com")
         .set("app.threads", "2")
-        .finish()?;
+        .build()?;
 
     let app: AppCfg = cfg.get_predefined()?;
     println!("{:?}", app);

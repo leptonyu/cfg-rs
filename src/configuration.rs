@@ -242,6 +242,9 @@ impl<'a> ConfigContext<'a> {
 
 /// Configuration Instance, See [Examples](https://github.com/leptonyu/cfg-rs/tree/main/examples),
 /// [How to Initialize Configuration](index.html#how-to-initialize-configuration) for details.
+///
+/// Use [`Configuration::builder`] for a fluent setup that defers errors to
+/// [`ConfigurationBuilder::build`].
 #[allow(missing_debug_implementations)]
 pub struct Configuration {
     pub(crate) source: HashSource,
@@ -255,6 +258,7 @@ impl Configuration {
     /// Create an empty [`Configuration`].
     ///
     /// If you want to use predefined sources, please try [`Configuration::with_predefined`] or [`Configuration::with_predefined_builder`].
+    /// For a fluent setup, use [`Configuration::builder`].
     ///
     pub fn new() -> Self {
         Self {
@@ -264,7 +268,38 @@ impl Configuration {
         }
     }
 
+    /// Create a fluent builder for this configuration.
+    ///
+    /// Sources are registered in call order (earlier sources win) and errors
+    /// are reported once by [`ConfigurationBuilder::build`], so callers do not
+    /// need to reassign a `mut` binding after every step.
+    ///
+    /// # Example
+    /// ```rust
+    /// use cfg_rs::*;
+    ///
+    /// #[derive(Debug, FromConfig)]
+    /// struct AppCfg {
+    ///     port: u16,
+    /// }
+    ///
+    /// let config = Configuration::builder()
+    ///     .set("port", "8080")
+    ///     .build()
+    ///     .unwrap();
+    /// let app: AppCfg = config.get("").unwrap();
+    /// assert_eq!(app.port, 8080);
+    /// ```
+    pub fn builder() -> ConfigurationBuilder {
+        ConfigurationBuilder::new()
+    }
+
     /// Register key value manually.
+    #[deprecated(
+        since = "1.1.0",
+        note = "use `Configuration::builder().values(...)` or `.set(...)` instead"
+    )]
+    #[allow(deprecated)]
     pub fn register_kv<N: Into<String>>(self, name: N) -> ManualSource {
         ManualSource(self, HashSource::new(name))
     }
@@ -278,9 +313,12 @@ impl Configuration {
     /// Examples:
     /// 1. `CFG_APP_NAME` => `app.name`
     /// 2. `CFG_APP_0_NAME` => `app[0].name`
-    ///
+    #[deprecated(
+        since = "1.1.0",
+        note = "use `Configuration::builder().env(prefix)` instead"
+    )]
     pub fn register_prefix_env(self, prefix: &str) -> Result<Self, ConfigError> {
-        self.register_source(PrefixEnvironment::new(prefix))
+        self.add_source(PrefixEnvironment::new(prefix))
     }
 
     /// Register file source, this method uses file extension[^ext] to choose how to parsing configuration.
@@ -291,12 +329,16 @@ impl Configuration {
     /// See [Supported File Formats](index.html#supported-file-format) for details.
     ///
     /// [^ext]: `cfg-rs` does not **enable** any file format by default, please enable specific features when use this method.
+    #[deprecated(
+        since = "1.1.0",
+        note = "use `Configuration::builder().file(path)` or `.optional_file(path)` instead"
+    )]
     pub fn register_file<P: Into<PathBuf>>(
         self,
         path: P,
         required: bool,
     ) -> Result<Self, ConfigError> {
-        register_by_ext(self, path.into(), required)
+        self.add_file(path.into(), required)
     }
 
     /// Register random value source, must enable feature **rand**.
@@ -316,13 +358,28 @@ impl Configuration {
     /// * random.isize
     #[cfg(feature = "rand")]
     #[cfg_attr(docsrs, doc(cfg(feature = "rand")))]
+    #[deprecated(
+        since = "1.1.0",
+        note = "use `Configuration::builder().random()` instead"
+    )]
     pub fn register_random(self) -> Result<Self, ConfigError> {
-        self.register_source(crate::source::random::Random)
+        self.add_source(crate::source::random::Random)
     }
 
     /// Register customized source, see [How to Initialize Configuration](index.html#how-to-initialize-configuration),
     /// [ConfigSource](source/trait.ConfigSource.html) for details.
+    #[deprecated(
+        since = "1.1.0",
+        note = "use `Configuration::builder().source(source)` instead"
+    )]
     pub fn register_source<L: ConfigSource + 'static>(
+        self,
+        loader: L,
+    ) -> Result<Self, ConfigError> {
+        self.add_source(loader)
+    }
+
+    pub(crate) fn add_source<L: ConfigSource + 'static>(
         mut self,
         loader: L,
     ) -> Result<Self, ConfigError> {
@@ -340,6 +397,10 @@ impl Configuration {
         );
         self.loaders.push(Box::new(loader));
         Ok(self)
+    }
+
+    pub(crate) fn add_file(self, path: PathBuf, required: bool) -> Result<Self, ConfigError> {
+        register_by_ext(self, path, required)
     }
 
     #[inline]
@@ -429,6 +490,122 @@ impl Configuration {
     }
 }
 
+/// Fluent builder for [`Configuration`].
+///
+/// Sources are registered in call order and earlier sources win, matching
+/// [`Configuration`]'s normal precedence. Errors are deferred until
+/// [`build`](ConfigurationBuilder::build), so a chain never needs a `mut`
+/// binding or a `?` after every step.
+///
+/// # Example
+/// ```rust
+/// use cfg_rs::*;
+///
+/// #[derive(Debug, FromConfig)]
+/// struct AppCfg {
+///     port: u16,
+/// }
+///
+/// let config = Configuration::builder()
+///     .set("port", "8080")
+///     .build()
+///     .unwrap();
+/// let app: AppCfg = config.get("").unwrap();
+/// assert_eq!(app.port, 8080);
+/// ```
+#[allow(missing_debug_implementations)]
+pub struct ConfigurationBuilder {
+    config: Result<Configuration, ConfigError>,
+    values: HashSource,
+    has_values: bool,
+}
+
+impl ConfigurationBuilder {
+    fn new() -> Self {
+        Self {
+            config: Ok(Configuration::new()),
+            values: HashSource::new("builder"),
+            has_values: false,
+        }
+    }
+
+    fn flush_values(mut self) -> Self {
+        if self.has_values {
+            let values = std::mem::replace(&mut self.values, HashSource::new("builder"));
+            self.has_values = false;
+            self.config = self.config.and_then(|config| config.add_source(values));
+        }
+        self
+    }
+
+    fn apply_source<F>(self, f: F) -> Self
+    where
+        F: FnOnce(Configuration) -> Result<Configuration, ConfigError>,
+    {
+        let mut builder = self.flush_values();
+        builder.config = builder.config.and_then(f);
+        builder
+    }
+
+    /// Set one key-value pair.
+    ///
+    /// Consecutive `set`/`values` calls are collected into a single source, so
+    /// they keep their relative order without consuming the source limit.
+    pub fn set<K: Borrow<str>, V: Into<ConfigValue<'static>>>(mut self, key: K, value: V) -> Self {
+        self.values = self.values.set(key, value);
+        self.has_values = true;
+        self
+    }
+
+    /// Set several key-value pairs.
+    pub fn values<I, K, V>(mut self, values: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Borrow<str>,
+        V: Into<ConfigValue<'static>>,
+    {
+        for (key, value) in values {
+            self.values = self.values.set(key, value);
+            self.has_values = true;
+        }
+        self
+    }
+
+    /// Register a required config file; the parser is chosen by extension.
+    pub fn file<P: Into<PathBuf>>(self, path: P) -> Self {
+        let path = path.into();
+        self.apply_source(move |config| config.add_file(path, true))
+    }
+
+    /// Register an optional config file; a missing file is not an error.
+    pub fn optional_file<P: Into<PathBuf>>(self, path: P) -> Self {
+        let path = path.into();
+        self.apply_source(move |config| config.add_file(path, false))
+    }
+
+    /// Register all environment variables with the given prefix.
+    pub fn env(self, prefix: &str) -> Self {
+        self.apply_source(move |config| config.add_source(PrefixEnvironment::new(prefix)))
+    }
+
+    /// Register a custom [`ConfigSource`].
+    pub fn source<L: ConfigSource + 'static>(self, source: L) -> Self {
+        self.apply_source(move |config| config.add_source(source))
+    }
+
+    /// Register the random value source. Requires the `rand` feature.
+    #[cfg(feature = "rand")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "rand")))]
+    pub fn random(self) -> Self {
+        self.apply_source(|config| config.add_source(crate::source::random::Random))
+    }
+
+    /// Finish the builder and return the resulting [`Configuration`].
+    pub fn build(self) -> Result<Configuration, ConfigError> {
+        self.flush_values().config
+    }
+}
+
 /// Predefined Configuration Builder. See [init](struct.PredefinedConfigurationBuilder.html#method.init) for details.
 #[allow(clippy::type_complexity, missing_debug_implementations)]
 pub struct PredefinedConfigurationBuilder {
@@ -513,7 +690,7 @@ impl PredefinedConfigurationBuilder {
     /// 3. Environment Variable with Prefix `CFG`, referto [set_prefix_env](struct.PredefinedConfigurationBuilder.html#method.set_prefix_env) for details.[^f_default]
     /// 4. Profiled File Source with Path, `${app.dir}/${app.name}-${app.profile}.EXT`. EXT: toml, json, yaml.[^f_file]
     /// 5. File Source with Path, `${app.dir}/${app.name}.EXT`. EXT: toml, json, yaml.[^f_file]
-    /// 6. Customized Source Can be Registered by [register_source](struct.Configuration.html#method.register_source).
+    /// 6. Customized Source Can be Registered by [Configuration::builder](struct.Configuration.html#method.builder).
     ///
     /// [^f_default]: Always be enabled.
     ///
@@ -530,18 +707,18 @@ impl PredefinedConfigurationBuilder {
 
         // Layer 0, cargo dev envs.
         if let Some(cargo) = self.cargo {
-            config = config.register_source(cargo)?;
+            config = config.add_source(cargo)?;
         }
 
         // Layer 1, commandlines.
-        config = config.register_source(self.memory)?;
+        config = config.add_source(self.memory)?;
 
         let option: SourceOption = config.get_predefined()?;
 
         // Layer 2, random
         #[cfg(feature = "rand")]
         if option.random.enabled {
-            config = config.register_random()?;
+            config = config.add_source(crate::source::random::Random)?;
         }
 
         // Layer 3, environment.
@@ -550,7 +727,7 @@ impl PredefinedConfigurationBuilder {
             .or_else(|| config.get::<Option<String>>("env.prefix").ok().flatten())
             .or_else(|| var("CFG_ENV_PREFIX").ok())
             .unwrap_or_else(|| "CFG".to_owned());
-        config = config.register_prefix_env(&prefix)?;
+        config = config.add_source(PrefixEnvironment::new(&prefix))?;
 
         if let Some(init) = self.init {
             (init)(&config)?;
@@ -591,9 +768,14 @@ struct AppConfig {
 }
 
 /// Manually register key value to [`Configuration`].
+#[deprecated(
+    since = "1.1.0",
+    note = "use `Configuration::builder().values(...)` or `.set(...)` instead"
+)]
 #[allow(missing_debug_implementations)]
 pub struct ManualSource(Configuration, HashSource);
 
+#[allow(deprecated)]
 impl ManualSource {
     /// Set config into configuration by programming, or from command line arguments.
     pub fn set<K: Borrow<str>, V: Into<ConfigValue<'static>>>(mut self, key: K, value: V) -> Self {
@@ -603,7 +785,7 @@ impl ManualSource {
 
     /// Finish customized kv.
     pub fn finish(self) -> Result<Configuration, ConfigError> {
-        self.0.register_source(self.1)
+        self.0.add_source(self.1)
     }
 }
 
@@ -611,7 +793,7 @@ impl ManualSource {
 #[cfg(test)]
 mod test {
 
-    use crate::{init_cargo_env, test::TestConfigExt};
+    use crate::init_cargo_env;
 
     use super::*;
 
@@ -623,7 +805,7 @@ mod test {
     }
 
     fn build_config() -> Configuration {
-        HashSource::new("test")
+        Configuration::builder()
             .set("a", "0")
             .set("b", "${b}")
             .set("c", "${a}")
@@ -642,13 +824,11 @@ mod test {
             .set("p", "}")
             .set("q", "${")
             .set("r", "${a}suffix")
-            .new_config()
-            .register_kv("test")
             .set("a0", "0")
             .set("a", "1")
             .set("b", "1")
             .set("c", "1")
-            .finish()
+            .build()
             .unwrap()
     }
 
@@ -726,6 +906,7 @@ mod test {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn get_test() {
         let config = build_config()
             .register_kv("k1")
@@ -782,11 +963,17 @@ mod test {
             .init()
             .unwrap();
 
-        match _config.register_file("/conf/no_extension", false) {
+        match Configuration::builder()
+            .optional_file("/conf/no_extension")
+            .build()
+        {
             Err(ConfigError::ConfigFileNotSupported(_)) => {}
             _ => assert_eq!(true, false),
         }
-        match _conf2.register_file("/conf/app.not_exist", false) {
+        match Configuration::builder()
+            .optional_file("/conf/app.not_exist")
+            .build()
+        {
             Err(ConfigError::ConfigFileNotSupported(_)) => {}
             _ => assert_eq!(true, false),
         }
@@ -801,6 +988,7 @@ mod test {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn manual_source_chain_finish() {
         let cfg = Configuration::new();
         let manual = cfg.register_kv("ms").set("k", "v");
@@ -875,5 +1063,55 @@ mod test {
         assert_eq!(app_cfg.name, "app");
         assert_eq!(app_cfg.dir, None);
         assert_eq!(app_cfg.profile, None);
+    }
+}
+
+#[cfg(test)]
+mod builder_test {
+    use super::*;
+
+    #[test]
+    fn builder_values_and_sources_keep_order() {
+        let config = Configuration::builder()
+            .set("k", "from-values")
+            .source(HashSource::new("source").set("k", "from-source"))
+            .build()
+            .unwrap();
+        assert_eq!(config.get::<String>("k").unwrap(), "from-values");
+
+        let config = Configuration::builder()
+            .source(HashSource::new("source").set("k", "from-source"))
+            .set("k", "from-values")
+            .build()
+            .unwrap();
+        assert_eq!(config.get::<String>("k").unwrap(), "from-source");
+    }
+
+    #[test]
+    fn builder_values_are_collected_into_one_source() {
+        let config = Configuration::builder()
+            .values([("a", "1"), ("b", "2")])
+            .set("c", "3")
+            .build()
+            .unwrap();
+        assert_eq!(config.get::<String>("a").unwrap(), "1");
+        assert_eq!(config.get::<String>("b").unwrap(), "2");
+        assert_eq!(config.get::<String>("c").unwrap(), "3");
+    }
+
+    #[cfg(feature = "toml")]
+    #[test]
+    fn builder_defers_file_errors() {
+        let path = "target/__cfg_rs_builder_missing.toml";
+        let result = Configuration::builder().file(path).build();
+        match result {
+            Err(ConfigError::ConfigFileNotExists(p)) => {
+                assert_eq!(p.as_path(), std::path::Path::new(path));
+            }
+            Err(err) => panic!("unexpected error: {:?}", err),
+            Ok(_) => panic!("expected a missing file error"),
+        }
+
+        assert!(Configuration::builder().optional_file(path).build().is_ok());
     }
 }

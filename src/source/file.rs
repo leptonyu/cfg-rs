@@ -173,11 +173,9 @@ mod test {
     fn refresh_test() -> Result<(), ConfigError> {
         let path: PathBuf = "target/file.tmp".into();
         let mut f = File::create(&path).map_err(ConfigError::from_cause)?;
-        let mut config = Configuration::new().register_source(<FileLoader<Temp>>::new(
-            path.clone(),
-            false,
-            true,
-        ))?;
+        let mut config = Configuration::builder()
+            .source(<FileLoader<Temp>>::new(path.clone(), false, true))
+            .build()?;
         assert!(!config.refresh()?);
         update_file(&mut f)?;
         assert!(config.refresh()?);

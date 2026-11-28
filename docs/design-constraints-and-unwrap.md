@@ -481,7 +481,7 @@ Design points:
 ### 5.2 Implementations shipped by the crate
 
 Blanket impls for the container types that have a meaningful "map the element"
-semantics, so `as_type` composes with `Option`/`Vec`/maps:
+semantics, so `as_type` composes with `Option`/`Vec`/`Result`/maps:
 
 ```rust
 impl<T: ConfigUnwrap> ConfigUnwrap for Option<T> {
@@ -492,6 +492,11 @@ impl<T: ConfigUnwrap> ConfigUnwrap for Option<T> {
 impl<T: ConfigUnwrap> ConfigUnwrap for Vec<T> {
     type Inner = Vec<T::Inner>;
     fn into_inner(self) -> Self::Inner { self.into_iter().map(T::into_inner).collect() }
+}
+
+impl<T: ConfigUnwrap> ConfigUnwrap for Result<T, ConfigError> {
+    type Inner = Result<T::Inner, ConfigError>;
+    fn into_inner(self) -> Self::Inner { self.map(T::into_inner) }
 }
 
 impl<T: ConfigUnwrap, S: BuildHasher + Default> ConfigUnwrap for HashMap<String, T, S> {
@@ -505,10 +510,14 @@ impl<T: ConfigUnwrap> ConfigUnwrap for BTreeMap<String, T> {
 }
 ```
 
-Coherence: `Option`, `Vec`, `HashMap` and `BTreeMap` are foreign types, so a
-downstream crate cannot implement `ConfigUnwrap` for `Option<LocalType>` itself
-(the orphan rule rejects it); these blanket impls cannot conflict with user
-code.
+Coherence: `Option`, `Vec`, `Result`, `HashMap` and `BTreeMap` are foreign
+types, so a downstream crate cannot implement `ConfigUnwrap` for
+`Option<LocalType>` itself (the orphan rule rejects it); these blanket impls
+cannot conflict with user code.
+
+`Result<T, ConfigError>` mirrors the existing `FromConfig` impl: a wrapper
+error is captured by the field instead of failing the whole load, which is
+useful for optional validation.
 
 Ready-made wrapper for `FromStr` types:
 
@@ -528,6 +537,16 @@ This gives users a zero-boilerplate path for existing `FromStr` types:
 ```rust
 #[config(as_type = "FromStrHolder<SocketAddr>")]
 listen: SocketAddr,
+```
+
+The crate's own `ByteSize` newtype also implements the trait, so a field can
+opt into the raw byte count:
+
+```rust
+impl ConfigUnwrap for ByteSize {
+    type Inner = u64;
+    fn into_inner(self) -> u64 { self.as_bytes() }
+}
 ```
 
 `RefValue<T>` is intentionally **not** supported: it is a shared, refreshable

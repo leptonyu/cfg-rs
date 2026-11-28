@@ -4,7 +4,7 @@ use crate::*;
 
 pub(crate) trait TestConfigExt: ConfigSource + Sized + 'static {
     fn new_config(self) -> Configuration {
-        Configuration::new().register_source(self).unwrap()
+        Configuration::builder().source(self).build().unwrap()
     }
 }
 
@@ -755,4 +755,34 @@ struct PrefixedValue {
 fn unwrap_derive_ignores_other_config_keys() {
     let cfg: PrefixedValue = from_static_map!(PrefixedValue, { "value" => "demo" });
     assert_eq!(cfg.value, "demo");
+}
+
+#[derive(Debug, PartialEq, Eq, FromConfig)]
+#[config(crate = "crate")]
+struct ByteSizeUnwrapCfg {
+    #[config(as_type = "ByteSize")]
+    size: u64,
+}
+
+#[test]
+fn byte_size_can_be_unwrapped() {
+    let cfg: ByteSizeUnwrapCfg = from_static_map!(ByteSizeUnwrapCfg, { "size" => "2mb" });
+    assert_eq!(cfg.size, 2 * 1024 * 1024);
+}
+
+#[derive(Debug, FromConfig)]
+#[config(crate = "crate")]
+struct ResultWrapperCfg {
+    #[config(as_type = "Result<RawPort, ConfigError>")]
+    port: Result<u16, ConfigError>,
+}
+
+#[test]
+fn result_can_be_unwrapped() {
+    let cfg: ResultWrapperCfg = from_static_map!(ResultWrapperCfg, { "port" => "8080" });
+    assert_eq!(cfg.port.unwrap(), 8080);
+
+    // A wrapper error is captured by the field instead of failing the load.
+    let cfg: ResultWrapperCfg = from_static_map!(ResultWrapperCfg, { "port" => "nope" });
+    assert!(cfg.port.is_err());
 }

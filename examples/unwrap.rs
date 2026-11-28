@@ -51,15 +51,14 @@ struct AppCfg {
 }
 
 fn main() -> Result<(), ConfigError> {
-    let config = Configuration::new()
-        .register_kv("inline")
+    let config = Configuration::builder()
         .set("app.port", "8080")
         .set("app.raw_port", "8080")
         .set("app.admin_port", "9090")
         .set("app.extra_ports[0]", "8081")
         .set("app.extra_ports[1]", "8082")
         .set("app.listen", "127.0.0.1:8080")
-        .finish()?;
+        .build()?;
 
     let app: AppCfg = config.get_predefined()?;
     println!("{:?}", app);

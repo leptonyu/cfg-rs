@@ -44,7 +44,13 @@
 //! let app: App = from_static_map!(App, { "port" => "8080" });
 //! assert_eq!(app.port, 8080);
 //! ```
-use crate::{FromConfig, FromStrHolder};
+//!
+//! The crate provides implementations for `Option<T>`, `Vec<T>`,
+//! `Result<T, ConfigError>`, `HashMap`/`BTreeMap`, [`FromStrHolder`] and
+//! [`ByteSize`]. [`RefValue`](crate::RefValue) is intentionally not supported: it is a shared
+//! refreshable handle, so unwrapping it would silently break refresh
+//! semantics.
+use crate::{ByteSize, ConfigError, FromConfig, FromStrHolder};
 use std::collections::{BTreeMap, HashMap};
 use std::hash::BuildHasher;
 use std::str::FromStr;
@@ -107,6 +113,14 @@ impl<T: ConfigUnwrap> ConfigUnwrap for Vec<T> {
     }
 }
 
+impl<T: ConfigUnwrap> ConfigUnwrap for Result<T, ConfigError> {
+    type Inner = Result<T::Inner, ConfigError>;
+
+    fn into_inner(self) -> Self::Inner {
+        self.map(T::into_inner)
+    }
+}
+
 impl<T, S> ConfigUnwrap for HashMap<String, T, S>
 where
     T: ConfigUnwrap,
@@ -143,5 +157,13 @@ where
 
     fn into_inner(self) -> V {
         self.0
+    }
+}
+
+impl ConfigUnwrap for ByteSize {
+    type Inner = u64;
+
+    fn into_inner(self) -> u64 {
+        self.as_bytes()
     }
 }

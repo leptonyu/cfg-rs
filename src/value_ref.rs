@@ -229,8 +229,9 @@ mod test {
     fn refresh_test() {
         let r = R(Arc::new(Mutex::new((0, true))));
         assert_eq!("r", r.name());
-        let config = Configuration::new()
-            .register_source(R(r.0.clone()))
+        let config = Configuration::builder()
+            .source(R(r.0.clone()))
+            .build()
             .unwrap();
         let v = config.get::<RefValue<u64>>("hello").unwrap();
 
@@ -252,8 +253,9 @@ mod test {
     fn refresh_mut_test() {
         let r = R(Arc::new(Mutex::new((0, true))));
         assert_eq!("r", r.name());
-        let mut config = Configuration::new()
-            .register_source(R(r.0.clone()))
+        let mut config = Configuration::builder()
+            .source(R(r.0.clone()))
+            .build()
             .unwrap();
         let v = config.get::<RefValue<u64>>("hello").unwrap();
 
@@ -304,12 +306,11 @@ mod test {
         let r = R(Arc::new(Mutex::new((0, true))));
         let s = R(Arc::new(Mutex::new((0, true))));
         assert_eq!("r", r.name());
-        let mut config = Configuration::new()
-            .register_source(a)
-            .unwrap()
-            .register_source(R(r.0.clone()))
-            .unwrap()
-            .register_source(R(s.0.clone()))
+        let mut config = Configuration::builder()
+            .source(a)
+            .source(R(r.0.clone()))
+            .source(R(s.0.clone()))
+            .build()
             .unwrap();
         let v = config.get::<RefValue<u64>>("hello").unwrap();
 

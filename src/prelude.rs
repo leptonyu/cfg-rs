@@ -73,16 +73,15 @@ pub fn from_map<
     map: I,
     prefix: &str,
 ) -> Result<T, ConfigError> {
-    let mut config = Configuration::new().register_kv("default");
+    let mut builder = Configuration::builder();
     for (k, v) in map {
-        config = config.set(k, v);
+        builder = builder.set(k, v);
     }
-    let mut config = config.finish()?;
     #[cfg(feature = "rand")]
     {
-        config = config.register_random()?;
+        builder = builder.random();
     }
-    config.get(prefix)
+    builder.build()?.get(prefix)
 }
 
 /// Generate config instance from environment variables.
@@ -108,12 +107,12 @@ pub fn from_map<
 /// ```
 #[allow(unused_mut)]
 pub fn from_env<T: FromConfig>(prefix: &str) -> Result<T, ConfigError> {
-    let mut config = Configuration::new().register_prefix_env(prefix)?;
+    let mut builder = Configuration::builder().env(prefix);
     #[cfg(feature = "rand")]
     {
-        config = config.register_random()?;
+        builder = builder.random();
     }
-    config.get("")
+    builder.build()?.get("")
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]

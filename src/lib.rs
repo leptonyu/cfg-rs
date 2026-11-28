@@ -168,7 +168,9 @@ use key::PartialKeyCollector;
 ///
 /// See the [`validate`] module for the helper functions.
 pub use cfg_derive::{ConfigUnwrap, FromConfig};
-pub use configuration::{ConfigContext, Configuration, PredefinedConfigurationBuilder};
+pub use configuration::{
+    ConfigContext, Configuration, ConfigurationBuilder, PredefinedConfigurationBuilder,
+};
 pub use derive::FromConfigWithPrefix;
 pub use err::ConfigError;
 pub(crate) use err::ConfigLock;

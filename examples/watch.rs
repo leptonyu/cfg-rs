@@ -22,7 +22,7 @@ fn write_f(f: &str) -> Result<(), ConfigError> {
 fn main() -> Result<(), ConfigError> {
     let p = "target/update.yaml";
     write_f(p)?;
-    let conf = Configuration::new().register_file(p, true)?;
+    let conf = Configuration::builder().file(p).build()?;
     let (tx, rx) = channel();
     let v: RefValue<u128> = conf.get("timstamp")?;
 

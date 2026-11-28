@@ -25,7 +25,7 @@ impl ConfigSource for Version {
 }
 
 fn main() -> Result<(), ConfigError> {
-    let config = Configuration::new().register_source(Version).unwrap();
+    let config = Configuration::builder().source(Version).build().unwrap();
 
     let c = config.get::<RefValue<String>>("version").unwrap();
 

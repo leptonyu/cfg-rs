@@ -8,162 +8,113 @@
 [![Actions Status](https://github.com/leptonyu/cfg-rs/workflows/Rust/badge.svg)](https://github.com/leptonyu/cfg-rs/actions)
 [![Minimum supported Rust version](https://img.shields.io/badge/rustc-1.85+-green.svg)](#minimum-supported-rust-version)
 
-cfg-rs is a lightweight, flexible configuration loader for Rust applications. It composes multiple sources (files, env, inline maps, random, etc.), supports live refresh, placeholder expansion, and derive-based typed configs — with no serde in the core.
+cfg-rs loads typed configuration from TOML, YAML, JSON or INI files,
+environment variables, or in-memory values. It derives config structs, expands
+`${...}` placeholders, validates fields, and keeps serde out of the core.
 
-See the [examples](https://github.com/leptonyu/cfg-rs/tree/main/examples) directory for end-to-end demos.
+## Quick start
 
-## Documentation map
-
-If you are new to this crate, read in this order:
-
-1. **Quick start** in this README
-2. **Examples** for end-to-end usage patterns
-3. **docs.rs API reference** for type-level details
-4. **CONTRIBUTING.md** for contribution and documentation standards
-
-- Examples: <https://github.com/leptonyu/cfg-rs/tree/main/examples>
-- API docs: <https://docs.rs/cfg-rs>
-- Contributing guide: [CONTRIBUTING.md](CONTRIBUTING.md)
-
-
-## Features
-
-- Single call to load typed config: see [Configuration::get](struct.Configuration.html#method.get)
-- Derive your config types: see [FromConfig](derive.FromConfig.html)
-- Default values via field attributes: see [field attributes](derive.FromConfig.html#field-annotation-attribute)
-- Placeholder expansion like `${cfg.key}`: see [ConfigValue](enum.ConfigValue.html#placeholder-expression)
-- Random values under the `rand` feature (e.g. `configuration.get::<u8>("random.u8")`)
-- Refreshable values via [RefValue](struct.RefValue.html) and refreshable [Configuration](struct.Configuration.html)
-- Field-level validation via `#[validate(...)]` rules (range, length, bytes, not_empty, one_of, size, custom; regex under the opt-in `regex` feature)
-- Automatic wrapper unwrapping via `#[config(as_type = "...")]` and `ConfigUnwrap`
-- Pluggable sources with clear priority: see [register_source](struct.Configuration.html#method.register_source)[^priority]
-- No serde in the core; `serde_json` is pulled in only by the optional `json` feature
-
-[^priority]: Source precedence follows registration order — earlier registrations have higher priority.
-
-## Supported formats and feature flags
-
-Built-in file parsers (enable via Cargo features):
-
-| Feature | File extensions | Notes |
-| --- | --- | --- |
-| `toml` | `.toml`, `.tml` | Typed values and nested tables |
-| `yaml` | `.yaml`, `.yml` | Friendly for hand-written configs |
-| `json` | `.json` | Good for generated or machine-edited config (via `serde_json`) |
-| `ini` | `.ini` | Flat/simple legacy formats |
-
-Other useful features:
-
-- `validate` (built-in): supports `range`, `length`, `bytes`, `not_empty`, `one_of`, `size`, `custom`, and struct-level `custom` checks
-- `rand`: random value provider (e.g. `random.u8`, `random.string`)
-- `log`: minimal logging integration for value parsing
-- `coarsetime`: coarse time helpers for time-related values
-- `regex`: enables the `#[validate(regex = ...)]` rule. It is off by default; `full` turns it on. Cargo features are additive, so to keep regex validation off, list the parser features you need instead of `full`
-
-Tip: in application crates, define your own feature aliases (e.g. `full-config = ["cfg-rs/full"]`) so downstream users can enable capabilities consistently.
-
-## Installation
-
-Add to your Cargo.toml with the features you need:
+Add the format you use to `Cargo.toml`:
 
 ```toml
 [dependencies]
 cfg-rs = { version = "^1.1", features = ["toml"] }
 ```
 
-For a batteries-included setup, use the convenience feature set:
+Create `config/app.toml`:
 
 ```toml
-cfg-rs = { version = "^1.1", features = ["full"] }
+[app]
+name = "demo"
+port = 8080
 ```
 
-## Example guide
+Load it into a struct:
 
-This README organizes examples into two tracks:
+```rust,no_run
+use cfg_rs::*;
 
-1. Derive-first typed config (`#[config(...)]` + `#[validate(...)]`)
-2. Source composition (from simple to complex)
-
-### 1) Derive-first (recommended)
-
-Use derive for app-facing config structs. This single example covers:
-
-- `#[config(name = "...")]`
-- `#[config(default = ...)]`
-- Placeholder defaults via `${...}` in values
-- `#[validate(...)]`
-
-```rust
-#[derive(Debug, cfg_rs::FromConfig)]
+#[derive(Debug, FromConfig)]
 #[config(prefix = "app")]
 struct AppCfg {
-    #[config(name = "service_name", default = "demo")]
-    #[validate(length(min = 1, max = 32))]
     name: String,
-
-    #[config(default = "${server.host:127.0.0.1}")]
-    host: String,
-
-    #[config(default = "${server.port:8080}")]
-    #[validate(range(min = 1, max = 65535))]
+    #[config(default = 8080)]
     port: u16,
-
-    #[config(default = 4)]
-    #[validate(custom = check_workers)]
-    workers: usize,
 }
 
-fn check_workers(v: &usize) -> Result<(), String> {
-    if *v == 0 {
-        return Err("workers must be > 0".to_string());
-    }
+fn main() -> Result<(), ConfigError> {
+    let config = Configuration::builder().file("config/app.toml").build()?;
+    let app: AppCfg = config.get_predefined()?;
+    println!("{app:?}");
     Ok(())
 }
-
-let cfg: AppCfg = cfg_rs::from_static_map!(AppCfg, {
-    "service_name" => "api",
-    "server.host" => "0.0.0.0",
-});
-assert_eq!(cfg.name, "api");
-assert_eq!(cfg.host, "0.0.0.0");
-assert_eq!(cfg.port, 8080);
 ```
 
-Notes:
-
-- Placeholder expressions are value syntax, not a separate derive attribute.
-- Full derive attribute reference: [derive.FromConfig](derive.FromConfig.html)
-- Validation rules: `range`, `length`, `bytes`, `not_empty`, `one_of`, `size`, `custom`, `regex` (feature = `regex`)
-
-#### Field constraints
-
-`#[validate(...)]` checks run after parsing, so values coming from
-`default = ...` are checked too; `Option<T>` fields are checked only when a
-value is present.
+No file needed? Build the same struct from in-memory values:
 
 ```rust
 use cfg_rs::*;
 
-#[derive(Debug, cfg_rs::FromConfig)]
-#[config(prefix = "app")]
-#[validate(custom = check_window)]
+#[derive(Debug, FromConfig)]
 struct AppCfg {
+    port: u16,
+}
+
+let app: AppCfg = from_static_map!(AppCfg, { "port" => "8080" });
+assert_eq!(app.port, 8080);
+```
+
+## Field attributes
+
+| Attribute | Purpose |
+| --- | --- |
+| `#[config(prefix = "app")]` | Load with `get_predefined()` from the `app` key |
+| `#[config(name = "listen_port")]` | Read the value from a different key |
+| `#[config(default = ...)]` | Fallback when the key is missing |
+| `#[config(as_type = "Wrapper")]` | Parse through a wrapper, store the plain value |
+| `#[validate(...)]` | Reject invalid values after parsing |
+
+### Defaults, renames and placeholders
+
+```rust
+use cfg_rs::*;
+
+#[derive(Debug, FromConfig)]
+#[config(prefix = "app")]
+struct AppCfg {
+    #[config(name = "service_name", default = "demo")]
+    name: String,
+    #[config(default = "${server.host:127.0.0.1}")]
+    host: String,
+    #[config(default = 4)]
+    workers: usize,
+}
+```
+
+`${key}` reads another key; `${key:fallback}` uses the fallback when that key
+is missing. `default = ...` values are parsed and validated like configured
+ones.
+
+### Validation
+
+```rust
+use cfg_rs::*;
+
+#[derive(Debug, FromConfig)]
+#[validate(custom = check_window)]
+struct ServerCfg {
     #[validate(range(min = 1, max = 65535))]
     port: u16,
     #[validate(length(min = 1, max = 64))]
-    #[validate(bytes(min = 1, max = 64))]
     host: String,
-    #[config(default = "balanced")]
+    #[config(default = "fast")]
     #[validate(one_of = ["fast", "balanced", "slow"])]
     mode: String,
-    #[config(default = "64mb")]
-    #[validate(size(min = "1kb", max = "1gb"))]
-    cache: ByteSize,
     start: u64,
     end: u64,
 }
 
-fn check_window(cfg: &AppCfg) -> Result<(), String> {
+fn check_window(cfg: &ServerCfg) -> Result<(), String> {
     if cfg.start > cfg.end {
         return Err("start must be <= end".to_string());
     }
@@ -171,185 +122,119 @@ fn check_window(cfg: &AppCfg) -> Result<(), String> {
 }
 ```
 
-- `length` counts characters for strings and elements for collections;
-  `bytes` counts encoded bytes; `size` works on `ByteSize` and accepts the same
-  units as configuration values (`"1kb"`, `"64MiB"`).
-- `range`, `length`, `bytes` and `size` accept `min` and/or `max`.
-- `one_of` takes a string or an array of strings.
-- A `message = "..."` following a rule replaces the generated error text.
-- Struct-level `custom` receives `&Self` and runs after all fields are parsed,
-  which makes cross-field checks possible.
+- Rules: `range`, `length`, `bytes`, `not_empty`, `one_of`, `size`, `custom`,
+  and `regex` under the opt-in `regex` feature.
+- `range`, `length`, `bytes` and `size` accept `min` and/or `max`; `length`
+  counts characters (or elements), while `bytes` counts encoded bytes.
+- A `message = "..."` after a rule replaces the generated error text.
+- `Option<T>` is checked only when present. Struct-level `custom` runs after
+  every field has been parsed, which supports cross-field checks.
 
-The `regex` rule is opt-in through the `regex` feature. The convenience `full`
-feature enables it too; because Cargo features are additive, disable it by
-selecting the formats you need instead of `full`:
-
-```toml
-cfg-rs = { version = "^1.1", default-features = false, features = ["toml", "yaml"] }
-```
-
-Without the `regex` feature, a `regex = ...` rule is rejected at compile time
-and the `regex` crate is not built.
-
-#### Wrapper types with `as_type`
-
-When a field needs a dedicated parsing or validation type but the application
-only cares about the plain value, implement `ConfigUnwrap` for the wrapper and
-annotate the field:
-
-```rust
-use cfg_rs::*;
-
-struct Port(u16);
-
-impl FromConfig for Port {
-    fn from_config(
-        context: &mut ConfigContext<'_>,
-        value: Option<ConfigValue<'_>>,
-    ) -> Result<Self, ConfigError> {
-        let port = <u16 as FromConfig>::from_config(context, value)?;
-        if port == 0 {
-            return Err(ConfigError::ConfigParseError(
-                context.current_key(),
-                "port must be greater than zero".to_string(),
-            ));
-        }
-        Ok(Port(port))
-    }
-}
-
-impl ConfigUnwrap for Port {
-    type Inner = u16;
-
-    fn into_inner(self) -> u16 {
-        self.0
-    }
-}
-
-#[derive(Debug, cfg_rs::FromConfig)]
-struct AppCfg {
-    #[config(as_type = "Port")]
-    #[validate(range(min = 1, max = 65535))]
-    port: u16,
-}
-
-let cfg: AppCfg = cfg_rs::from_static_map!(AppCfg, { "port" => "8080" });
-assert_eq!(cfg.port, 8080);
-```
-
-The wrapper is parsed first, so its `FromConfig` checks and `default = ...`
-values apply, and `#[validate(...)]` then runs on the field's plain type.
-`Option<Wrapper>`, `Vec<Wrapper>` and maps are supported through blanket
-implementations; `FromStrHolder<T>` is a ready-made wrapper for any `FromStr`
-type.
-
-For a plain newtype that only delegates parsing, derive both macros:
+### Wrapper types
 
 ```rust
 use cfg_rs::*;
 
 #[derive(Debug, FromConfig, ConfigUnwrap)]
-struct PlainPort(u16);
+struct Port(u16);
 
 #[derive(Debug, FromConfig)]
-struct App {
-    #[config(as_type = "PlainPort")]
+struct AppCfg {
+    #[config(as_type = "Port")]
+    #[validate(range(min = 1, max = 65535))]
     port: u16,
 }
-
-let app: App = from_static_map!(App, { "port" => "8080" });
-assert_eq!(app.port, 8080);
 ```
 
-`#[derive(ConfigUnwrap)]` accepts structs with exactly one field (tuple or
-named), so the unwrapping implementation does not need to be written by hand.
-`#[derive(FromConfig)]` accepts single-field tuple structs by delegating to the
-inner type.
+The configuration value is parsed as `Port` and then unwrapped, so
+`AppCfg::port` stays a `u16`. `#[derive(ConfigUnwrap)]` works for any
+single-field struct; implement `FromConfig` by hand when the wrapper needs
+custom checks. `Option<Wrapper>`, `Vec<Wrapper>`,
+`Result<Wrapper, ConfigError>` and maps compose automatically.
 
-### 2) Source composition (simple -> complex)
+## Loading configuration
 
-#### a) Simplest: predefined stack
-
-```rust
-use cfg_rs::*;
-
-let configuration = Configuration::with_predefined().unwrap();
-// let port: u16 = configuration.get("app.port").unwrap();
-```
-
-#### b) Common: explicit env + file
+For the common environment + file stack, use the predefined configuration:
 
 ```rust,no_run
 use cfg_rs::*;
 
-let configuration = Configuration::new()
-    .register_prefix_env("APP").unwrap()
-    .register_file("./app.toml", true).unwrap();
+fn main() -> Result<(), ConfigError> {
+    let config = Configuration::with_predefined()?;
+    let name: String = config.get("app.name")?;
+    println!("{name}");
+    Ok(())
+}
 ```
 
-#### c) Advanced: layered sources with deterministic priority
+For explicit sources, `Configuration::builder()` registers them in call order,
+defers errors to `build()`, and makes earlier sources win:
 
 ```rust,no_run
 use cfg_rs::*;
-init_cargo_env!();
 
-let mut configuration = Configuration::new()
-    // Layer 0 (highest): Cargo env source.
-    .register_source(init_cargo_env()).unwrap()
-    // Layer 1: Inline key-values.
-    .register_kv("inline")
+fn main() -> Result<(), ConfigError> {
+    let config = Configuration::builder()
         .set("app.name", "demo")
-        .finish()
-        .unwrap();
-
-// Layer 2: Random values (feature = "rand").
-#[cfg(feature = "rand")]
-{
-    configuration = configuration.register_random().unwrap();
-}
-
-// Layer 3: Environment variables with prefix `APP_`.
-configuration = configuration.register_prefix_env("APP").unwrap();
-
-// Layer 4 (lowest): File source.
-configuration = configuration.register_file("./app.yaml", true).unwrap();
-
-// Optional: merge inline file content.
-#[cfg(feature = "toml")]
-{
-    let toml = inline_source!("app.toml").unwrap();
-    configuration = configuration.register_source(toml).unwrap();
+        .file("config/app.toml")
+        .env("APP")
+        .build()?;
+    let name: String = config.get("app.name")?;
+    println!("{name}");
+    Ok(())
 }
 ```
 
-See [register_kv](struct.Configuration.html#method.register_kv), [register_file](struct.Configuration.html#method.register_file), [register_random](struct.Configuration.html#method.register_random), and [register_prefix_env](struct.Configuration.html#method.register_prefix_env).
+`file(...)` chooses the parser from the file extension, so enable the matching
+feature; `optional_file(...)` ignores a missing file. The older
+`Configuration::register_*` methods still work but are deprecated in favor of
+the builder.
 
-## Placeholders, randoms, and refresh
+## Feature flags
 
-- Placeholder expansion: use `${some.key}` inside string values; see [ConfigValue](enum.ConfigValue.html#placeholder-expression)
-- Random values: under `rand`, keys like `random.u8`, `random.string` provide per-read randoms
-- Refreshing: `Configuration::refresh()` re-reads sources that allow refresh; `RefValue<T>` updates on refresh
+| Feature | Enables |
+| --- | --- |
+| `toml` | `.toml` and `.tml` files |
+| `yaml` | `.yaml` and `.yml` files |
+| `json` | `.json` files (via `serde_json`) |
+| `ini` | `.ini` files |
+| `regex` | `#[validate(regex = "...")]` rules, off by default |
+| `rand` | `random.*` values |
+| `log` | minimal logging integration |
+| `coarsetime` | coarse time helpers |
+| `full` | all of the above |
 
-## Runnable examples
+`full` enables `regex` too. Cargo features are additive, so to keep regex
+validation off, list the features you need instead of `full`.
 
-- `simple`: minimal setup (full feature set)
-- `profile`: working with profiles (requires `toml`)
-- `watch`: basic file watching and refresh (requires `yaml`)
-- `refresh`: manual refresh and `RefValue`
-- `logger`: logging integration (requires `full`)
-- `thread_pool`, `salak`, `test_suit`: larger samples and integrations
+## More
 
-https://github.com/leptonyu/cfg-rs/tree/main/examples
+- Placeholders: `${key}` and `${key:fallback}` inside string values.
+- Random values under `rand`: keys such as `random.u8` and `random.string`.
+- Refreshable values: `Configuration::refresh()` and `RefValue<T>`.
+- No serde in the core; only the optional `json` feature pulls in `serde_json`.
+
+## Examples
+
+Runnable examples live in the
+[examples](https://github.com/leptonyu/cfg-rs/tree/main/examples) directory:
+
+- `simple`: minimal file loading
+- `validate`: field and struct validation rules
+- `unwrap`: wrapper types with `as_type`
+- `profile`: profile-aware loading
+- `watch`: file watching and refresh
+- `refresh`: `RefValue`
+- `logger`: logging integration
+- `thread_pool`, `salak`, `test_suit`: larger samples
+
+API documentation: <https://docs.rs/cfg-rs>.
 
 ## License
 
 MIT © contributors. See [LICENSE](https://github.com/leptonyu/cfg-rs/blob/main/LICENSE).
 
 ## Minimum supported Rust version
-This crate supports Rust **1.85** and newer. Older Rust versions are not guaranteed to compile or be tested.
 
-## Tips and notes
-
-- Source priority is deterministic: earlier registrations override later ones[^priority]
-- The core does not depend on serde; only the optional `json` feature pulls in `serde_json`
-- Docs.rs builds enable all features for a comprehensive reference
+This crate supports Rust **1.85** and newer. Older Rust versions are not
+guaranteed to compile or be tested.

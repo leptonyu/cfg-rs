@@ -9,6 +9,7 @@ use std::path::PathBuf;
 pub mod key {
     pub use crate::key::{CacheKey, PartialKey, PartialKeyCollector};
 }
+#[allow(deprecated)]
 pub use super::configuration::ManualSource;
 pub use memory::ConfigSourceBuilder;
 
@@ -64,7 +65,7 @@ pub(crate) fn register_by_ext(
             $(
                 #[cfg(feature = $name)]
                 $($k)|* => {
-                    config = config.register_source(<FileLoader<$x>>::new(
+                    config = config.add_source(<FileLoader<$x>>::new(
                         path.clone(),
                         required,
                         true,
@@ -87,7 +88,7 @@ pub(crate) fn register_files(
     #[cfg(feature = $name)]
     if option.$nm.enabled {
         config =
-            config.register_source(<FileLoader<$x>>::new(path.clone(), false, has_ext))?;
+            config.add_source(<FileLoader<$x>>::new(path.clone(), false, has_ext))?;
     }
     )+
     Ok(config)

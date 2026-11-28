@@ -5,12 +5,13 @@ use log::LevelFilter;
 #[derive(FromConfig)]
 #[config(prefix = "log")]
 struct LogEnv {
-    #[config(default = "out")]
-    target: LogTarget,
+    #[config(default = "out", as_type = "LogTarget")]
+    target: Target,
     #[config(default = "info")]
     level: LevelFilter,
 }
 
+#[derive(ConfigUnwrap)]
 struct LogTarget(Target);
 
 impl_enum!( LogTarget {
@@ -21,7 +22,7 @@ impl_enum!( LogTarget {
 impl From<LogEnv> for Logger {
     fn from(le: LogEnv) -> Self {
         Builder::new()
-            .target(le.target.0)
+            .target(le.target)
             .filter_level(le.level)
             .build()
     }
