@@ -53,7 +53,7 @@ Revision history:
 - v4: Implemented. D9 settled (`build.rs` predicate). Added the test-target
   `not(test)` exception, the `inline_source_dispatch` fix, the `no_std/` fixture
   crate, the CI matrix and the README section. Versions: `cfg-rs` 1.2.0,
-  `cfg-derive` 1.1.1.
+  `cfg-derive` 1.2.0.
 
 ---
 
@@ -629,7 +629,7 @@ crate, and a `no_std` user has no `format!`/`vec!`/`ToString` in scope
 
 ```toml
 [dependencies]
-cfg-derive = { path = './cfg-derive', version = '=1.1.1' }
+cfg-derive = { path = './cfg-derive', version = '=1.2.0' }
 spin = { version = "0.9.9", default-features = false, features = ["spin_mutex"] }
 toml = { version = "1.1.8", optional = true, default-features = false, features = ["parse", "serde"] }
 serde_json = { version = "1.0.151", optional = true, default-features = false, features = ["alloc"] }
@@ -734,7 +734,7 @@ derive path, while unit tests cover `#[config(crate = "crate")]`).
 - `CONTRIBUTING.md`: the rule that new code must gate on `cfg_rs_std`, never on
   `feature = "std"`.
 - Versions: `cfg-rs` 1.1.1 → **1.2.0** (D6, settled),
-  `cfg-derive` 1.1.0 → **1.1.1** (hygiene only), update the `=1.1.1` pin,
+  `cfg-derive` 1.1.0 → **1.2.0** (hygiene only, kept in lockstep with cfg-rs),
   publish `cfg-derive` first (the repository does `cargo package` against the
   published derive).
 

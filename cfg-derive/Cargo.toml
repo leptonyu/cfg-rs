@@ -10,7 +10,7 @@ license = 'MIT'
 name = "cfg-derive"
 readme = 'README.md'
 repository = 'https://github.com/leptonyu/cfg-rs'
-version = "1.1.1"
+version = "1.2.0"
 
 [lib]
 proc-macro = true
