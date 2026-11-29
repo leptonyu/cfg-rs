@@ -341,8 +341,9 @@ passes over the build and read paths, version `1.2.2` (not released yet;
 - **Validation field keys are lazy.** The derive emits a temporary closure that
   only builds `parent.field` when a rule fails, so the success path of a
   validated field allocates only the parsed value.
-- **`from_map` reserves from the iterator hint**, so arrays and vectors of pairs
-  do not grow the value map several times.
+- **`from_map` reserves from the iterator hint**, using only the guaranteed
+  lower bound, so arrays and vectors of pairs do not grow the value map several
+  times while a loose upper bound is never trusted.
 - **Absent `Option<T>` no longer builds an error.** `FromConfig` exposes a hidden
   `absent_is_none` predicate that the `FromValue` blanket impl sets; `Option`
   returns `None` before constructing a `ConfigNotFound` that it would discard.

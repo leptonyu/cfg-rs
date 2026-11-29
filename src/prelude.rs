@@ -94,10 +94,11 @@ pub fn from_map<
     prefix: &str,
 ) -> Result<T, ConfigError> {
     let mut map = map.into_iter();
-    let (lower, upper) = map.size_hint();
-    let mut builder = Configuration::builder()
-        .transient()
-        .reserve_values(upper.unwrap_or(lower));
+    // Only the lower bound is guaranteed. The upper bound stays loose for
+    // adaptors such as `filter` and `flat_map`, and reserving it can allocate
+    // far more than the iterator yields (or overflow on a huge hint).
+    let (lower, _) = map.size_hint();
+    let mut builder = Configuration::builder().transient().reserve_values(lower);
     for (k, v) in map {
         builder = builder.set(k, v);
     }
@@ -326,6 +327,44 @@ mod extra_tests {
             App {
                 port: 1,
                 host: "h".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn from_map_reserves_only_the_lower_size_hint() {
+        // `filter` keeps the loose upper bound of its source range, so
+        // `size_hint().1` can be enormous for an iterator that yields a few
+        // pairs. Reserving it would allocate hundreds of megabytes or panic on
+        // a hint such as `usize::MAX`.
+        struct LooseHint {
+            remaining: u8,
+        }
+
+        impl Iterator for LooseHint {
+            type Item = (&'static str, &'static str);
+
+            fn next(&mut self) -> Option<Self::Item> {
+                let item = match self.remaining {
+                    2 => ("port", "8080"),
+                    1 => ("host", "localhost"),
+                    _ => return None,
+                };
+                self.remaining -= 1;
+                Some(item)
+            }
+
+            fn size_hint(&self) -> (usize, Option<usize>) {
+                (0, Some(usize::MAX))
+            }
+        }
+
+        let app: App = from_map(LooseHint { remaining: 2 }, "").unwrap();
+        assert_eq!(
+            app,
+            App {
+                port: 8080,
+                host: "localhost".to_string(),
             }
         );
     }
