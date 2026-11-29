@@ -133,6 +133,50 @@ map:
     }
 
     #[test]
+    fn kebab_keys_and_underscore_lookups_share_a_slot() {
+        let config = config_of(
+            r#"
+dashed-key: [one]
+snake_key: [two]
+nested:
+  dashed-key: value
+"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            config.get::<Vec<String>>("dashed_key").unwrap(),
+            vec!["one".to_string()]
+        );
+        assert_eq!(
+            config.get::<Vec<String>>("dashed-key").unwrap(),
+            vec!["one".to_string()]
+        );
+        assert_eq!(
+            config.get::<Vec<String>>("snake-key").unwrap(),
+            vec!["two".to_string()]
+        );
+        assert_eq!(config.get::<String>("nested.dashed_key").unwrap(), "value");
+
+        // Dynamic map keys keep the spelling the file uses.
+        let nested: HashMap<String, String> = config.get("nested").unwrap();
+        assert_eq!(
+            nested.get("dashed-key").map(String::as_str),
+            Some("value")
+        );
+        assert!(!nested.contains_key("dashed_key"));
+    }
+
+    #[test]
+    fn dynamic_map_keys_are_not_collapsed() {
+        let config = config_of("map:\n  a-b: dash\n  a_b: underscore\n").unwrap();
+        let map: HashMap<String, String> = config.get("map").unwrap();
+        assert_eq!(map.len(), 2, "{map:?}");
+        assert_eq!(map.get("a-b").map(String::as_str), Some("dash"));
+        assert_eq!(map.get("a_b").map(String::as_str), Some("underscore"));
+    }
+
+    #[test]
     fn reports_supported_extensions() {
         assert_eq!(<Yaml as ConfigSourceParser>::file_extensions(), vec!["yaml", "yml"]);
     }

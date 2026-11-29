@@ -101,6 +101,31 @@ struct AppCfg {
 is missing. `default = ...` values are parsed and validated like configured
 ones.
 
+### Key spelling
+
+Keys are stored with the spelling they are written with. A lookup matches the
+exact spelling first; when that misses, each segment may match a stored segment
+that differs only in `-`/`_`. So a file may write `max-connections`, a struct
+may name the field `max_connections`, and the command line may pass
+`--max-connections`; all three address the same value. Case, dots and brackets
+are preserved, so `app.port` and `app_port` are different keys.
+
+Equivalence is a lookup rule, never a rewrite of stored data. Dynamic map keys
+are data: a `BTreeMap` or `HashMap` field sees exactly the keys the source
+wrote, and `a-b` and `a_b` are two different entries.
+
+Separator equivalence is on by default. Disable it with
+`.separator_equivalence(false)` on the builder or on a configuration to match
+exact spellings only; dynamic map keys are never rewritten in either mode.
+
+Diagnostics show the spelling a key resolves to, or the requested spelling when
+the key is absent, so a file key `max-connections` is reported as written and a
+missing field as the struct declares it. Exact spellings take precedence over
+equivalence, including across sources. When several equivalent spellings exist
+and none matches the lookup exactly, the higher-priority source wins; strict
+mode reports the unused spelling as unknown, so the ambiguity is visible
+instead of silent.
+
 ### Validation
 
 ```rust
@@ -348,10 +373,15 @@ fn main() -> Result<(), ConfigError> {
 | `--name=` | `name` = `""` |
 | `--hosts[0]=a` | `hosts[0]` |
 
-Only `-` is rewritten to `_`; case and dots are preserved. Duplicate options,
-empty option names and non-UTF-8 arguments are errors, and `--` stops option
-parsing. Register `.args()` before other sources to give command-line values
-the highest priority, or use
+Option names keep their spelling; duplicate detection always treats `-` and `_`
+as equivalent, so `--app-port` and `--app_port` conflict even when separator
+equivalence is disabled. Lookups match either
+spelling (see [Key spelling](#key-spelling)), so `--max-connections` sets a
+field declared `#[config(name = "max-connections")]` and a file key
+`max-connections`. Exact spellings win, so pass the same form a key is declared
+or written with when overriding it. Duplicate options, empty option names and
+non-UTF-8 arguments are errors, and `--` stops option parsing. Register `.args()`
+before other sources to give command-line values the highest priority, or use
 `Configuration::with_predefined_builder().args()` to add them to the predefined
 stack.
 

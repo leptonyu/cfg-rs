@@ -149,8 +149,9 @@ impl<'a> ConfigSourceBuilder<'a> {
 
     /// Insert a key that is already a full path.
     ///
-    /// Used when a source copies pre-normalized keys (cache reload, environment,
-    /// arguments); nested adaptors keep using [`set`](Self::set).
+    /// Used when a source copies complete keys (cache reload, environment,
+    /// arguments); nested adaptors keep using [`set`](Self::set). Keys are
+    /// stored as typed.
     pub(crate) fn set_str<V: Into<ConfigValue<'static>>>(&mut self, key: &str, value: V) {
         if self.key.is_empty() {
             if is_flat_key(key) {
@@ -212,13 +213,11 @@ impl ConfigSourceBuilder<'_> {
     #[inline]
     fn push<'b, K: Into<PartialKeyIter<'b>>>(&mut self, key: K) {
         let mut curr = self.curr();
-        let mut vs = vec![];
         let iter: PartialKeyIter<'b> = key.into();
         for k in iter {
             let v = self.map.entry(curr.clone()).or_insert_with(HashValue::new);
             v.push_key(&k);
             k.update_string(&mut curr);
-            vs.push(k);
         }
         self.key.push(curr);
     }
@@ -295,11 +294,11 @@ mod tests {
         let mut cache_b = crate::key::CacheString::new();
         let mut kb = cache_b.new_key();
         kb.push("b");
-        match hs.get_value(&ka) {
+        match hs.get_value(&ka, true) {
             Some(ConfigValue::Int(1)) => {}
             _ => panic!("Expected Int(1)"),
         }
-        match hs.get_value(&kb) {
+        match hs.get_value(&kb, true) {
             Some(ConfigValue::StrRef("str")) => {}
             Some(ConfigValue::Str(s)) if s == "str" => {}
             _ => panic!("Expected StrRef(\"str\")"),
@@ -319,7 +318,7 @@ mod tests {
         let mut cache = crate::key::CacheString::new();
         let mut key = cache.new_key();
         key.push("foo");
-        hs.collect_keys(&key, &mut collector);
+        hs.collect_keys(&key, &mut collector, true);
         assert!(collector.str_key.iter().any(|&x| x == "bar"));
         assert!(collector.str_key.iter().any(|&x| x == "baz"));
         assert!(collector.int_key.iter().any(|&x| x == 1));
@@ -399,7 +398,7 @@ mod tests {
         let mut cache = crate::key::CacheString::new();
         let mut key = cache.new_key();
         key.push("x");
-        match target.get_value(&key) {
+        match target.get_value(&key, true) {
             Some(ConfigValue::Int(42)) => {}
             _ => panic!("Expected Int(42)"),
         }
@@ -419,7 +418,7 @@ mod tests {
         let mut cache = crate::key::CacheString::new();
         let mut key = cache.new_key();
         key.push("s1");
-        match hs.get_value(&key) {
+        match hs.get_value(&key, true) {
             Some(ConfigValue::StrRef("abc")) => {}
             Some(ConfigValue::Str(s)) if s == "abc" => {}
             _ => panic!("Expected StrRef(\"abc\")"),
@@ -428,7 +427,7 @@ mod tests {
         let mut cache = crate::key::CacheString::new();
         let mut key = cache.new_key();
         key.push("i1");
-        match hs.get_value(&key) {
+        match hs.get_value(&key, true) {
             Some(ConfigValue::Int(123)) => {}
             _ => panic!("Expected Int(123)"),
         }
@@ -436,7 +435,7 @@ mod tests {
         let mut cache = crate::key::CacheString::new();
         let mut key = cache.new_key();
         key.push("f1");
-        match hs.get_value(&key) {
+        match hs.get_value(&key, true) {
             Some(ConfigValue::Float(f)) if (f - std::f64::consts::PI).abs() < 1e-6 => {}
             _ => panic!("Expected Float(PI)"),
         }
@@ -444,7 +443,7 @@ mod tests {
         let mut cache = crate::key::CacheString::new();
         let mut key = cache.new_key();
         key.push("b1");
-        match hs.get_value(&key) {
+        match hs.get_value(&key, true) {
             Some(ConfigValue::Bool(true)) => {}
             _ => panic!("Expected Bool(true)"),
         }
@@ -452,7 +451,7 @@ mod tests {
         let mut cache = crate::key::CacheString::new();
         let mut key = cache.new_key();
         key.push("notfound");
-        assert!(hs.get_value(&key).is_none());
+        assert!(hs.get_value(&key, true).is_none());
     }
 }
 
@@ -468,7 +467,7 @@ mod extra_tests {
         let mut cache = CacheString::new();
         let mut cache_key = cache.new_key();
         cache_key.push(key);
-        source.get_value(&cache_key)
+        source.get_value(&cache_key, true)
     }
 
     enum Adaptor {
@@ -526,7 +525,7 @@ mod extra_tests {
         let mut key = cache.new_key();
         key.push("a");
         let mut collector = PartialKeyCollector::new();
-        source.collect_keys(&key, &mut collector);
+        source.collect_keys(&key, &mut collector, true);
         assert!(collector.str_key.contains("b"));
         assert_eq!(collector.int_key, None);
     }
@@ -538,7 +537,7 @@ mod extra_tests {
         let mut key = cache.new_key();
         key.push("missing");
         let mut collector = PartialKeyCollector::new();
-        source.collect_keys(&key, &mut collector);
+        source.collect_keys(&key, &mut collector, true);
         assert!(collector.str_key.is_empty());
         assert_eq!(collector.int_key, None);
     }
@@ -619,5 +618,46 @@ mod extra_tests {
             Some(ConfigValue::StrRef(v)) => assert_eq!(v, "owned"),
             other => panic!("unexpected value: {:?}", other),
         }
+    }
+
+    #[test]
+    fn keys_are_stored_verbatim() {
+        let mut source = HashSource::new("test");
+        {
+            let mut builder = source.prefixed();
+            builder.set("a-b", 1);
+            builder.set_str("x-y", 2);
+            builder.set("p.q-r", 3);
+        }
+
+        assert!(source.value.contains_key("a-b"));
+        assert!(source.value.contains_key("x-y"));
+        assert!(source.value.contains_key("p.q-r"));
+        assert!(!source.value.contains_key("a_b"));
+        assert!(!source.value.contains_key("x_y"));
+    }
+
+    #[test]
+    fn equivalent_spellings_resolve_on_lookup() {
+        let mut source = HashSource::new("test");
+        {
+            let mut builder = source.prefixed();
+            builder.set("a-b.c-d", 1);
+            builder.set_str("x-y", 2);
+            builder.set("plain", 3);
+        }
+
+        assert_eq!(source.resolve("a_b.c_d", true).as_deref(), Some("a-b.c-d"));
+        assert_eq!(source.resolve("x_y", true).as_deref(), Some("x-y"));
+        assert_eq!(source.resolve("a-b.c-d", true).as_deref(), Some("a-b.c-d"));
+        assert_eq!(source.resolve("missing", true), None);
+        assert!(value_of(&source, "a_b.c_d").is_some());
+        assert!(value_of(&source, "x_y").is_some());
+
+        let mut cache = CacheString::new();
+        let mut root = cache.new_key();
+        root.push("");
+        assert!(source.named_children(&root, true).contains(&"a-b"));
+        assert!(source.named_children(&root, true).contains(&"x-y"));
     }
 }

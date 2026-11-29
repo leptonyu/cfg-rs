@@ -3,6 +3,7 @@ use crate::sys::HashSet;
 use crate::sys::RefCell;
 
 use crate::{ConfigError, impl_cache};
+use alloc::borrow::Cow;
 use alloc::string::String;
 use core::fmt::Write as _;
 
@@ -41,6 +42,19 @@ use core::fmt::Write as _;
 ///
 /// Please notice that `cfg.[0]` is invalid key.
 ///
+/// # Separator-Equivalent Keys
+///
+/// Keys are stored with the spelling they are written with. A lookup matches
+/// the exact spelling first; when that misses, each segment may match a stored
+/// segment that differs only in `-`/`_`, unless the configuration disables
+/// separator equivalence. A configuration file may spell a key
+/// `max-connections`, a struct may name the field `max_connections`, and the
+/// command line may pass `--max-connections`; all three address the same value.
+/// Case, dots and brackets are preserved, so `app.port` and `app-port` stay
+/// different keys (`app.port` and `app_port`).
+///
+/// Equivalence applies to lookups only, never to stored data: dynamic map keys
+/// keep their spelling, and diagnostics report the spelling a key resolves to.
 pub type ConfigKey<'a> = CacheKey<'a>;
 
 #[derive(Debug)]
@@ -149,6 +163,37 @@ pub enum PartialKey<'a> {
     Str(&'a str),
     /// Index Partial Key.
     Int(usize),
+}
+
+/// Canonical spelling of a config key or key segment: every `-` becomes `_`.
+///
+/// Used where a single normalized form is needed, such as matching strict
+/// allow lists and detecting duplicate command-line options.
+#[inline]
+pub(crate) fn canonical(key: &str) -> Cow<'_, str> {
+    if key.as_bytes().contains(&b'-') {
+        Cow::Owned(key.replace('-', "_"))
+    } else {
+        Cow::Borrowed(key)
+    }
+}
+
+/// `true` when two key segments differ only in the `-`/`_` separator.
+///
+/// This is the lookup-time equivalence: stored keys keep their spelling, so a
+/// match compares the two forms instead of rewriting either of them.
+#[inline]
+pub(crate) fn equivalent(left: &str, right: &str) -> bool {
+    left.len() == right.len()
+        && left
+            .bytes()
+            .zip(right.bytes())
+            .all(|(left, right)| left == right || (is_separator(left) && is_separator(right)))
+}
+
+#[inline]
+fn is_separator(byte: u8) -> bool {
+    byte == b'-' || byte == b'_'
 }
 
 impl PartialKey<'_> {
@@ -394,6 +439,32 @@ mod extra_tests {
         let mut key = cache.new_key();
         key.push("c");
         assert_eq!(key.to_string(), "c");
+    }
+
+    #[test]
+    fn keys_keep_their_spelling() {
+        let mut cache = CacheString::new();
+        let mut key = cache.new_key();
+        key.push("a-b.c_d[0].e-F");
+        assert_eq!(key.to_string(), "a-b.c_d[0].e-F");
+    }
+
+    #[test]
+    fn canonical_rewrites_dashes_and_keeps_case_and_separators() {
+        assert_eq!(canonical("plain").as_ref(), "plain");
+        assert_eq!(canonical("a-b").as_ref(), "a_b");
+        assert!(matches!(canonical("plain"), Cow::Borrowed(_)));
+        assert!(matches!(canonical("a-b"), Cow::Owned(_)));
+    }
+
+    #[test]
+    fn equivalent_treats_separators_as_the_same_byte() {
+        assert!(equivalent("foo-bar", "foo_bar"));
+        assert!(equivalent("foo_bar", "foo-bar"));
+        assert!(equivalent("plain", "plain"));
+        assert!(!equivalent("foo-bar", "foo-baz"));
+        assert!(!equivalent("foo-bar", "foo_bar_"));
+        assert!(!equivalent("a-b.c", "a_b.c_"));
     }
 
     #[test]

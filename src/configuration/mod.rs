@@ -6,8 +6,6 @@ use alloc::{
     vec,
     vec::Vec,
 };
-#[cfg(cfg_rs_std)]
-use core::cell::RefCell;
 use core::{
     any::{Any, type_name},
     borrow::Borrow,
@@ -18,7 +16,6 @@ use std::{env::var, path::PathBuf};
 
 use crate::{
     err::{ConfigError, ConfigLock, KeyedCause},
-    impl_cache,
     key::{CacheString, ConfigKey, PartialKeyCollector, PartialKeyIter},
     macros::{cfg_log, impl_default},
     sys::{HashSet, Mutex},
@@ -39,6 +36,7 @@ use self::source::{
     SourceOption, cargo::Cargo, environment::PrefixEnvironment, register_by_ext, register_files,
 };
 
+mod placeholder;
 pub mod source;
 pub(crate) mod storage;
 pub(crate) mod strict;
@@ -104,28 +102,9 @@ pub struct ConfigContext<'a> {
     warnings: Option<&'a WarningSink>,
     reads: Option<&'a ReadSet>,
     default: Option<ConfigValue<'static>>,
+    /// Treat `-` and `_` as equivalent during lookups.
+    separator_equivalence: bool,
 }
-
-struct CacheValue {
-    buf: String,
-    stack: Vec<usize>,
-}
-
-impl CacheValue {
-    fn new() -> Self {
-        Self {
-            buf: String::with_capacity(10),
-            stack: Vec::with_capacity(3),
-        }
-    }
-
-    fn clear(&mut self) {
-        self.buf.clear();
-        self.stack.clear();
-    }
-}
-
-impl_cache!(CacheValue);
 
 impl<'a> ConfigContext<'a> {
     pub(crate) fn new(key: ConfigKey<'a>, source: &'a HashSource, refs: &'a Refresher) -> Self {
@@ -139,7 +118,20 @@ impl<'a> ConfigContext<'a> {
             warnings: None,
             reads: None,
             default: None,
+            separator_equivalence: true,
         }
+    }
+
+    #[inline]
+    pub(crate) fn with_separator_equivalence(mut self, enabled: bool) -> Self {
+        self.separator_equivalence = enabled;
+        self
+    }
+
+    /// Whether `-` and `_` are treated as equivalent during lookups.
+    #[inline]
+    pub(crate) fn separator_equivalence(&self) -> bool {
+        self.separator_equivalence
     }
 
     #[inline]
@@ -239,7 +231,7 @@ impl<'a> ConfigContext<'a> {
     /// failures.
     #[inline]
     pub(crate) fn parse_cause<E: core::error::Error + 'static>(&self, cause: E) -> ConfigError {
-        ConfigError::from_cause(KeyedCause::new(self.current_key_str().to_owned(), cause))
+        ConfigError::from_cause(KeyedCause::new(self.current_key(), cause))
     }
 
     /// Clone the current strict policy, if any.
@@ -255,28 +247,31 @@ impl<'a> ConfigContext<'a> {
     #[doc(hidden)]
     #[must_use]
     pub fn is_present(&self) -> bool {
-        self.source.has_entry(&self.key)
+        self.source.has_entry(&self.key, self.separator_equivalence)
     }
 
     /// `true` when the current key has registered child keys, of either kind.
     #[doc(hidden)]
     #[must_use]
     pub fn has_children(&self) -> bool {
-        self.source.has_children(&self.key)
+        self.source
+            .has_children(&self.key, self.separator_equivalence)
     }
 
     /// `true` when the current key has indexed children.
     #[doc(hidden)]
     #[must_use]
     pub fn has_indexed_children(&self) -> bool {
-        self.source.has_indexed_children(&self.key)
+        self.source
+            .has_indexed_children(&self.key, self.separator_equivalence)
     }
 
     /// `true` when the current key has named children.
     #[doc(hidden)]
     #[must_use]
     pub fn has_named_children(&self) -> bool {
-        self.source.has_named_children(&self.key)
+        self.source
+            .has_named_children(&self.key, self.separator_equivalence)
     }
 
     /// The container kind of the current key's children (`"mapping"` or
@@ -306,8 +301,11 @@ impl<'a> ConfigContext<'a> {
         let Some(reads) = self.reads else {
             return;
         };
-        self.source
-            .mark_subtree(self.key.as_str(), &mut reads.borrow_mut());
+        self.source.mark_subtree(
+            self.key.as_str(),
+            &mut reads.borrow_mut(),
+            self.separator_equivalence,
+        );
     }
 
     /// `true` when the absolute key has a value or child keys.
@@ -317,7 +315,7 @@ impl<'a> ConfigContext<'a> {
         let mut cache = CacheString::new();
         let mut absolute = cache.new_key();
         absolute.push(key);
-        self.source.has_entry(&absolute)
+        self.source.has_entry(&absolute, self.separator_equivalence)
     }
 
     /// Parse an absolute key, sharing policy, sink, warnings, and read set.
@@ -334,6 +332,7 @@ impl<'a> ConfigContext<'a> {
             warnings: self.warnings,
             reads: self.reads,
             default: None,
+            separator_equivalence: self.separator_equivalence,
         };
         nested.parse_config(key, None)
     }
@@ -414,13 +413,14 @@ impl<'a> ConfigContext<'a> {
         IssueSink::new(
             self.sink,
             self.warnings,
-            self.source.origin_of(&prefix),
+            self.source
+                .origin_of(self.current_key_str(), self.separator_equivalence),
             prefix,
         )
     }
 
     fn push_warning(&self, path: String, message: String) {
-        let origin = self.source.origin_of(&path);
+        let origin = self.source.origin_of(&path, self.separator_equivalence);
         if let Some(warnings) = self.warnings {
             warnings.borrow_mut().push(ConfigIssue {
                 path,
@@ -439,8 +439,11 @@ impl<'a> ConfigContext<'a> {
         let mut cache = CacheString::new();
         let mut absolute = cache.new_key();
         absolute.push(key);
-        self.source
-            .mark_subtree(absolute.as_str(), &mut reads.borrow_mut());
+        self.source.mark_subtree(
+            absolute.as_str(),
+            &mut reads.borrow_mut(),
+            self.separator_equivalence,
+        );
     }
 
     /// `true` when a field default is in scope.
@@ -475,113 +478,12 @@ impl<'a> ConfigContext<'a> {
     #[inline]
     fn note_read(&self) {
         if let Some(reads) = self.reads {
-            reads.borrow_mut().insert(self.key.as_str().into());
+            let key = self
+                .source
+                .resolve(self.key.as_str(), self.separator_equivalence);
+            let path = key.as_deref().unwrap_or(self.key.as_str());
+            reads.borrow_mut().insert(path.into());
         }
-    }
-
-    fn parse_placeholder(
-        &self,
-        current_key: &ConfigKey<'_>,
-        val: &str,
-        history: &mut HashSet<String>,
-    ) -> Result<(bool, Option<ConfigValue<'a>>), ConfigError> {
-        if !val
-            .as_bytes()
-            .iter()
-            .any(|&b| b == b'$' || b == b'\\' || b == b'}')
-        {
-            return Ok((true, None));
-        }
-        let source = self.source;
-        let refs = self.refs;
-        let pat: &[_] = &['$', '\\', '}'];
-        CacheValue::with_key(move |cv| {
-            cv.clear();
-            let mut value = val;
-            let mut flag = true;
-            while let Some(pos) = value.find(pat) {
-                flag = false;
-                match &value[pos..=pos] {
-                    "$" => {
-                        let pos_1 = pos + 1;
-                        if value.len() == pos_1 || &value[pos_1..=pos_1] != "{" {
-                            return Err(ConfigError::ConfigParseError(
-                                current_key.to_string(),
-                                val.to_owned(),
-                            ));
-                        }
-                        cv.buf.push_str(&value[..pos]);
-                        cv.stack.push(cv.buf.len());
-                        value = &value[pos + 2..];
-                    }
-                    "\\" => {
-                        let pos_1 = pos + 1;
-                        if value.len() == pos_1 {
-                            return Err(ConfigError::ConfigParseError(
-                                current_key.to_string(),
-                                val.to_owned(),
-                            ));
-                        }
-                        cv.buf.push_str(&value[..pos]);
-                        cv.buf.push_str(&value[pos_1..=pos_1]);
-                        value = &value[pos + 2..];
-                    }
-                    "}" => {
-                        let last = cv.stack.pop().ok_or_else(|| {
-                            ConfigError::ConfigParseError(current_key.to_string(), val.to_owned())
-                        })?;
-
-                        cv.buf.push_str(&value[..pos]);
-                        let v = &(cv.buf.as_str())[last..];
-                        let (key, def) = match v.find(':') {
-                            Some(pos) => (&v[..pos], Some(&v[pos + 1..])),
-                            _ => (v, None),
-                        };
-                        if !history.insert(key.to_string()) {
-                            return Err(ConfigError::ConfigRecursiveError(current_key.to_string()));
-                        }
-                        let v = match CacheString::with_key_place(|cache| {
-                            ConfigContext {
-                                key: cache.new_key(),
-                                source,
-                                refs,
-                                ref_value_flag: false,
-                                policy: self.policy,
-                                sink: self.sink,
-                                warnings: self.warnings,
-                                reads: self.reads,
-                                default: None,
-                            }
-                            .do_parse_config::<String, &str>(key, None, history)
-                        }) {
-                            Err(ConfigError::ConfigNotFound(v)) => match def {
-                                Some(v) => v.to_owned(),
-                                _ => return Err(ConfigError::ConfigRecursiveNotFound(v)),
-                            },
-                            ret => ret?,
-                        };
-                        history.remove(key);
-                        cv.buf.truncate(last);
-                        cv.buf.push_str(&v);
-                        value = &value[pos + 1..];
-                    }
-                    _ => return Err(ConfigError::ConfigRecursiveError(current_key.to_string())),
-                }
-            }
-            if flag {
-                return Ok((true, None));
-            }
-
-            if cv.stack.is_empty() {
-                cv.buf.push_str(value);
-                return Ok((false, Some(cv.buf.to_string().into())));
-            }
-
-            Err(ConfigError::ConfigParseError(
-                current_key.to_string(),
-                val.to_owned(),
-            ))
-        })
     }
 
     #[inline]
@@ -593,7 +495,7 @@ impl<'a> ConfigContext<'a> {
     ) -> Result<T, ConfigError> {
         let mark = self.key.push(partial_key);
         self.note_read();
-        let source_value = self.source.get_value(&self.key);
+        let source_value = self.source.get_value(&self.key, self.separator_equivalence);
         // The default is only consulted when the key is absent or explicitly
         // empty; cloning it eagerly allocates for every configured field that
         // declares one.
@@ -605,11 +507,11 @@ impl<'a> ConfigContext<'a> {
             None
         };
         let value = match source_value.or(default_value) {
-            Some(ConfigValue::StrRef(s)) => match self.parse_placeholder(&self.key, s, history)? {
+            Some(ConfigValue::StrRef(s)) => match self.parse_placeholder(s, history)? {
                 (true, _) => Some(ConfigValue::StrRef(s)),
                 (false, v) => v,
             },
-            Some(ConfigValue::Str(s)) => match self.parse_placeholder(&self.key, &s, history)? {
+            Some(ConfigValue::Str(s)) => match self.parse_placeholder(&s, history)? {
                 (true, _) => Some(ConfigValue::Str(s)),
                 (_, v) => v,
             },
@@ -636,13 +538,20 @@ impl<'a> ConfigContext<'a> {
     }
 
     /// Get current key in context.
+    ///
+    /// This is the spelling the key resolves to in the configuration (or the
+    /// requested spelling when the key is absent), used in diagnostics. The
+    /// requested form used for matching is available through
+    /// [`current_key_str`](Self::current_key_str).
     #[inline]
     pub fn current_key(&self) -> String {
-        self.key.to_string()
+        self.source
+            .resolve(self.key.as_str(), self.separator_equivalence)
+            .map_or_else(|| self.key.to_string(), |path| path.into_owned())
     }
 
-    /// Borrowed form of [`ConfigContext::current_key`], used by generated code to
-    /// avoid allocating for presence checks.
+    /// Borrowed requested spelling of the current key, used for matching and by
+    /// generated code to avoid allocating for presence checks.
     #[doc(hidden)]
     pub fn current_key_str(&self) -> &str {
         self.key.as_str()
@@ -675,18 +584,21 @@ impl<'a> ConfigContext<'a> {
 
     pub(crate) fn collect_keys(&self) -> PartialKeyCollector<'a> {
         let mut c = PartialKeyCollector::new();
-        self.source.collect_keys(&self.key, &mut c);
+        self.source
+            .collect_keys(&self.key, &mut c, self.separator_equivalence);
         c
     }
 
     /// Named children of the current key, ready for map parsing.
     pub(crate) fn named_children(&self) -> Vec<&'a str> {
-        self.source.named_children(&self.key)
+        self.source
+            .named_children(&self.key, self.separator_equivalence)
     }
 
     /// Number of indexed children of the current key.
     pub(crate) fn child_count(&self) -> Option<usize> {
-        self.source.child_count(&self.key)
+        self.source
+            .child_count(&self.key, self.separator_equivalence)
     }
 }
 
@@ -769,6 +681,8 @@ pub struct Configuration {
     loaders: Vec<Box<dyn ConfigSource + Send + 'static>>,
     /// Strict policy, installed by `.strict(...)`.
     pub(crate) strict: Option<Strict>,
+    /// Treat `-` and `_` as equivalent during lookups.
+    pub(crate) separator_equivalence: bool,
     /// Keys cfg-rs itself consumed while building a predefined configuration.
     pub(crate) internal_keys: Vec<String>,
 }
@@ -788,6 +702,7 @@ impl Configuration {
             refs: Refresher::new(),
             loaders: vec![],
             strict: None,
+            separator_equivalence: true,
             internal_keys: vec![],
         }
     }
@@ -1112,6 +1027,32 @@ impl Configuration {
         self
     }
 
+    /// Treat `-` and `_` as equivalent when looking keys up. Enabled by default.
+    ///
+    /// Disable it when keys must match exactly, for example when a dynamic map
+    /// mixes both spellings on purpose. Dynamic map keys are never rewritten in
+    /// either mode; the switch only controls lookup aliases.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use cfg_rs::*;
+    ///
+    /// let config = Configuration::builder()
+    ///     .separator_equivalence(false)
+    ///     .set("max-connections", "8")
+    ///     .build()
+    ///     .unwrap();
+    ///
+    /// assert_eq!(config.get::<u8>("max-connections").unwrap(), 8);
+    /// assert!(config.get::<u8>("max_connections").is_err());
+    /// ```
+    #[must_use]
+    pub fn separator_equivalence(mut self, enabled: bool) -> Self {
+        self.separator_equivalence = enabled;
+        self
+    }
+
     /// Install the strict policy resolved by a builder.
     ///
     /// Unlike [`strict`](Self::strict), this accepts the absence of a policy,
@@ -1155,6 +1096,7 @@ impl Configuration {
     pub(crate) fn new_context<'a>(&'a self, cache: &'a mut CacheString) -> ConfigContext<'a> {
         ConfigContext::new(cache.new_key(), &self.source, &self.refs)
             .with_policy(self.strict.as_ref())
+            .with_separator_equivalence(self.separator_equivalence)
     }
 
     /// Parse one subtree and collect every finding in a [`ConfigReport`].
@@ -1206,7 +1148,8 @@ impl Configuration {
                 .with_policy(Some(&policy))
                 .with_sink(Some(&sink))
                 .with_warnings(Some(&warnings))
-                .with_reads(Some(&reads));
+                .with_reads(Some(&reads))
+                .with_separator_equivalence(self.separator_equivalence);
             context.parse_config::<T>(key, None)
         });
         let mut errors = sink.into_inner();
@@ -1220,7 +1163,13 @@ impl Configuration {
                 None
             }
         };
-        let unknown = collect_unknown(&self.source, key, &reads.borrow(), &policy);
+        let unknown = collect_unknown(
+            &self.source,
+            key,
+            &reads.borrow(),
+            &policy,
+            self.separator_equivalence,
+        );
         if unknown.iter().any(|key| key.severity == Severity::Deny) {
             value = None;
         }
@@ -1340,6 +1289,7 @@ pub struct ConfigurationBuilder {
     values: HashSource,
     has_values: bool,
     strict: Option<Strict>,
+    separator_equivalence: bool,
     random: bool,
     refresh_snapshot: bool,
 }
@@ -1351,6 +1301,7 @@ impl ConfigurationBuilder {
             values: HashSource::new("builder"),
             has_values: false,
             strict: None,
+            separator_equivalence: true,
             random: false,
             refresh_snapshot: true,
         }
@@ -1571,15 +1522,27 @@ impl ConfigurationBuilder {
         self
     }
 
+    /// Treat `-` and `_` as equivalent when looking keys up. Enabled by default.
+    ///
+    /// See [`Configuration::separator_equivalence`] for details.
+    #[must_use]
+    pub fn separator_equivalence(mut self, enabled: bool) -> Self {
+        self.separator_equivalence = enabled;
+        self
+    }
+
     /// Finish the builder and return the resulting [`Configuration`].
     pub fn build(mut self) -> Result<Configuration, ConfigError> {
         let strict = self.strict.take();
+        let separator_equivalence = self.separator_equivalence;
         let random = self.random;
         let mut config = self.flush_values().config?;
         if random {
             config.enable_random_resolution();
         }
-        Ok(config.apply_strict(strict))
+        Ok(config
+            .apply_strict(strict)
+            .separator_equivalence(separator_equivalence))
     }
 }
 
@@ -1638,6 +1601,7 @@ pub struct PredefinedConfigurationBuilder {
     prefix: Option<String>,
     init: Option<Box<dyn FnOnce(&Configuration) -> Result<(), ConfigError> + 'static>>,
     strict: Option<Strict>,
+    separator_equivalence: bool,
 }
 
 #[cfg(cfg_rs_std)]
@@ -1650,6 +1614,7 @@ impl PredefinedConfigurationBuilder {
             prefix: None,
             init: None,
             strict: None,
+            separator_equivalence: true,
         }
     }
 
@@ -1673,6 +1638,15 @@ impl PredefinedConfigurationBuilder {
     #[must_use]
     pub fn strict(mut self, strict: Strict) -> Self {
         self.strict = Some(strict);
+        self
+    }
+
+    /// Treat `-` and `_` as equivalent when looking keys up. Enabled by default.
+    ///
+    /// See [`Configuration::separator_equivalence`] for details.
+    #[must_use]
+    pub fn separator_equivalence(mut self, enabled: bool) -> Self {
+        self.separator_equivalence = enabled;
         self
     }
 
@@ -1834,7 +1808,8 @@ impl PredefinedConfigurationBuilder {
     /// * Feature `yaml` to enable yaml supports.
     /// * Feature `json` to enable json supports.
     pub fn init(self) -> Result<Configuration, ConfigError> {
-        let mut config = Configuration::new();
+        let separator_equivalence = self.separator_equivalence;
+        let mut config = Configuration::new().separator_equivalence(separator_equivalence);
 
         // Layer 0, cargo dev envs.
         if let Some(cargo) = self.cargo {

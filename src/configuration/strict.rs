@@ -175,6 +175,8 @@ pub struct Origin {
 ///
 /// 1. [`Strict::allow_keys`] (exact path) and [`Strict::allow_prefixes`] (path
 ///    segment prefix) make it [`Severity::Allow`], and it is not listed at all.
+///    Both match in canonical key form unless separator equivalence is
+///    disabled, so by default `max-connections` also allows `max_connections`.
 /// 2. [`Strict::source_policy`] overrides the severity for the key's first-writer
 ///    [`SourceKind`]; without an entry, [`SourceKind::default_severity`] applies.
 /// 3. [`Strict::unknown_keys`] applies only to keys with no known origin.
