@@ -1112,6 +1112,24 @@ impl Configuration {
         self
     }
 
+    /// Install the strict policy resolved by a builder.
+    ///
+    /// Unlike [`strict`](Self::strict), this accepts the absence of a policy,
+    /// so a builder can pass its own `Option<Strict>` through.
+    pub(crate) fn apply_strict(mut self, strict: Option<Strict>) -> Self {
+        self.strict = strict;
+        self
+    }
+
+    /// Resolve `random.*` lookups on demand on the merged source.
+    ///
+    /// [`from_map`](crate::from_map) and [`from_env`](crate::from_env) enable
+    /// the random generator without registering a source, so there is no
+    /// loader to carry the flag.
+    pub(crate) fn enable_random_resolution(&mut self) {
+        self.source.enable_random();
+    }
+
     /// Get config from configuration by key, see [`ConfigKey`] for the key's pattern details.
     ///
     /// * `key` - Config Key.
@@ -1559,10 +1577,9 @@ impl ConfigurationBuilder {
         let random = self.random;
         let mut config = self.flush_values().config?;
         if random {
-            config.source.enable_random();
+            config.enable_random_resolution();
         }
-        config.strict = strict;
-        Ok(config)
+        Ok(config.apply_strict(strict))
     }
 }
 
@@ -1881,8 +1898,7 @@ impl PredefinedConfigurationBuilder {
             log::Level::Info,
             "Predefined configuration initialization completed."
         );
-        config.strict = self.strict;
-        Ok(config)
+        Ok(config.apply_strict(self.strict))
     }
 }
 
