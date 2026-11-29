@@ -77,7 +77,9 @@ pub trait ArgsParser: Send + 'static {
 /// * `--KEY=VALUE` stores `VALUE` under `KEY`.
 /// * `--KEY` stores `true`.
 /// * `--KEY=` stores an empty string.
-/// * `-` in the option name is rewritten to `_`; case and dots are preserved.
+/// * The option name keeps its spelling. `-` and `_` are always equivalent for
+///   duplicate detection; lookups follow the configuration's
+///   `separator_equivalence` setting. Case and dots are preserved.
 /// * `--` stops option parsing, and the remaining arguments are ignored.
 /// * Short options and positional arguments are ignored.
 /// * A duplicate key, an empty option name, an option name starting with `-`
@@ -137,8 +139,9 @@ impl ArgsParser for CliArgsParser {
                     "option name starts with '-'".to_owned(),
                 ));
             }
-            // Rewrite before normalizing the key so that `---name` is rejected
-            // above instead of becoming `_name`.
+            // The normalized form is only used to detect duplicates; the value
+            // is stored under the option name as typed and the lookup resolves
+            // either separator spelling.
             let key = normalize_key(&name.replace('-', "_"));
             if key.is_empty() {
                 return Err(ConfigError::ConfigParseError(
@@ -156,7 +159,7 @@ impl ArgsParser for CliArgsParser {
                 Some(value) => ConfigValue::Str(value.to_owned()),
                 None => ConfigValue::Bool(true),
             };
-            parsed.push((key, value));
+            parsed.push((name.to_owned(), value));
         }
 
         for (key, value) in parsed {
@@ -340,7 +343,7 @@ mod tests {
     }
 
     #[test]
-    fn rewrites_dashes_to_underscores_only() {
+    fn keeps_flag_spelling_and_matches_either_separator() {
         let config = config_from(&[
             "--max-connections=8",
             "--app_port=9",
@@ -350,11 +353,16 @@ mod tests {
         .unwrap();
 
         assert_eq!(config.get::<usize>("max_connections").unwrap(), 8);
+        // The rewrite is applied to lookups as well, so both spellings address
+        // the same slot.
+        assert_eq!(config.get::<usize>("max-connections").unwrap(), 8);
         assert_eq!(config.get::<u8>("app_port").unwrap(), 9);
+        assert_eq!(config.get::<u8>("app-port").unwrap(), 9);
+        // Only `-` is rewritten: case and dots are preserved, so `app.port` is
+        // a different key from `app_port`.
         assert_eq!(config.get::<String>("APP_PORT").unwrap(), "upper");
         assert_eq!(config.get::<u8>("app.port").unwrap(), 10);
-        assert!(config.get::<String>("max-connections").is_err());
-        assert!(config.get::<String>("app-port").is_err());
+        assert!(config.get::<String>("app-port.port").is_err());
     }
 
     #[test]

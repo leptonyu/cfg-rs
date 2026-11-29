@@ -33,6 +33,29 @@ fix the findings there, the 2.0 default is mostly a no-op.
 | `FromStrHolder<V>` | deprecated in 1.2 | removed (2.0) |
 | `coarsetime` feature | available, deprecated in 1.2 | removed (2.0) |
 
+## Separator-equivalent keys
+
+Keys are stored exactly as written. A lookup matches the exact spelling first,
+then falls back to a stored spelling that differs only in `-`/`_`, segment by
+segment. `max-connections`, `max_connections`, and `--max-connections` address
+the same value without either side being rewritten. Case, dots and brackets are
+unchanged.
+
+What changes for existing 1.x users:
+
+- Fields declared `#[config(name = "max-connections")]` are reachable through
+  either spelling, from a file, the command line, or a lookup.
+- Dynamic map keys keep their spelling: `a-b` and `a_b` are two entries. The
+  equivalence rule applies to lookups, not to data.
+- Diagnostics show the spelling a key resolves to (the requested spelling when
+  the key is absent), so error messages stay recognizable.
+- When several equivalent spellings exist and none matches the lookup exactly,
+  the higher-priority source wins; strict mode reports the unused spelling as
+  unknown.
+- The alias is on by default and can be turned off with
+  `separator_equivalence(false)`; lookups then match exact spellings only.
+  Dynamic map data is never rewritten in either mode.
+
 ## 1. Strict loading becomes the default (2.0)
 
 In 1.x, a `Configuration` without `.strict(...)` uses the permissive path. In

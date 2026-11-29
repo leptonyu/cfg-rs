@@ -244,7 +244,7 @@ impl<V: FromConfig> FromConfig for Option<V> {
             };
             return match parsed {
                 // "empty value at this key", e.g. `opt.port = ""`
-                Err(error) if is_empty_value_error(&error, context.current_key_str()) => Ok(None),
+                Err(error) if is_empty_value_error(&error, &context.current_key()) => Ok(None),
                 other => other.map(Some),
             };
         }

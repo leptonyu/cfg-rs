@@ -276,6 +276,7 @@ mod test {
             warnings: None,
             reads: None,
             default: None,
+            separator_equivalence: true,
         }
         .parse_config::<AppConfig>("app", None)
         .unwrap();
@@ -297,6 +298,7 @@ mod test {
             warnings: None,
             reads: None,
             default: None,
+            separator_equivalence: true,
         }
         .parse_config::<AppConfig>("app", None)
         .unwrap();
@@ -458,6 +460,7 @@ mod extra_tests {
             warnings: None,
             reads: None,
             default: None,
+            separator_equivalence: true,
         };
 
         assert_eq!(
@@ -792,7 +795,7 @@ mod cache_tests {
         let mut cache = CacheString::new();
         let mut cache_key = cache.new_key();
         cache_key.push(key);
-        source.get_value(&cache_key)
+        source.get_value(&cache_key, true)
     }
 
     fn load_into(source: &CacheConfigSource<TestSource>) -> HashSource {

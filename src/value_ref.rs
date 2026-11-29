@@ -67,7 +67,7 @@ impl<T: FromConfig + Send + 'static> FromConfig for RefValue<T> {
             cfg_log!(
                 log::Level::Debug,
                 "RefValue {} registered!",
-                context.current_key_str()
+                context.current_key()
             );
         }
         v
@@ -79,15 +79,20 @@ fn do_from_config<T: FromConfig + Send + 'static>(
     context: &mut ConfigContext<'_>,
     value: Option<ConfigValue<'_>>,
 ) -> Result<RefValue<T>, ConfigError> {
-    let key = context.current_key();
+    // Re-parsing on refresh needs the canonical key; diagnostics use the
+    // original spelling.
+    let key = String::from(context.current_key_str());
+    let _display = context.current_key();
     let policy = context.strict_policy();
+    let separators = context.separator_equivalence();
     let v = RefValue::new(key.clone(), T::from_config(context, value)?);
     let registered = v.clone();
     context.as_refresher().push(move |source, refs| {
-        cfg_log!(log::Level::Debug, "RefValue {} refreshing...", &key);
+        cfg_log!(log::Level::Debug, "RefValue {} refreshing...", &_display);
         CacheString::with_key(|cache| {
-            let mut context =
-                ConfigContext::new(cache.new_key(), source, refs).with_policy(policy.as_ref());
+            let mut context = ConfigContext::new(cache.new_key(), source, refs)
+                .with_policy(policy.as_ref())
+                .with_separator_equivalence(separators);
             registered.set(context.parse_config(&key, None)?)
         })
     })?;

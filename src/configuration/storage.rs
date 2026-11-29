@@ -11,7 +11,7 @@ use core::borrow::Borrow;
 use crate::{
     ConfigError, ConfigValue,
     err::ConfigLock,
-    key::{ConfigKey, PartialKeyCollector},
+    key::{ConfigKey, PartialKey, PartialKeyCollector, PartialKeyIter, canonical, equivalent},
     macros::cfg_log,
     sys::{HashMap, HashSet, Mutex},
 };
@@ -73,9 +73,99 @@ impl HashSource {
         ConfigSourceBuilder::new(&mut self.value, origin, &mut self.random)
     }
 
-    pub(crate) fn get_value(&self, key: &ConfigKey<'_>) -> Option<ConfigValue<'_>> {
+    /// Resolve a lookup key to the spelling it is stored with.
+    ///
+    /// An exact hit returns the key unchanged. When `separators` is set, each
+    /// named segment may also match a stored child that differs only in `-`/`_`;
+    /// see [`resolve_equivalent`](Self::resolve_equivalent).
+    #[inline]
+    pub(crate) fn resolve<'s>(&'s self, key: &'s str, separators: bool) -> Option<Cow<'s, str>> {
+        if self.value.contains_key(key) {
+            return Some(Cow::Borrowed(key));
+        }
+        if !separators {
+            return None;
+        }
+        self.resolve_equivalent(key)
+    }
+
+    /// Stored entry for a lookup key, exact spelling first.
+    #[inline]
+    fn entry(&self, key: &str, separators: bool) -> Option<&HashValue> {
+        if let Some(entry) = self.value.get(key) {
+            return Some(entry);
+        }
+        if !separators {
+            return None;
+        }
+        let resolved = self.resolve_equivalent(key)?;
+        self.value.get(resolved.as_ref())
+    }
+
+    /// Resolve each named segment to a stored child whose spelling differs only
+    /// in `-`/`_`.
+    ///
+    /// An exact spelling wins a tie; otherwise the first writer wins, so a
+    /// higher-priority source overrides a lower-priority one even when the two
+    /// sources spell the key differently.
+    fn resolve_equivalent(&self, key: &str) -> Option<Cow<'_, str>> {
+        let mut resolved = String::new();
+        for segment in PartialKeyIter::from(key) {
+            match segment {
+                PartialKey::Int(index) => {
+                    resolved = join_index(&resolved, index);
+                    if !self.value.contains_key(&resolved) {
+                        return None;
+                    }
+                }
+                PartialKey::Str(name) => {
+                    let entry = self.value.get(&resolved)?;
+                    let mut best: Option<(&str, u32, bool)> = None;
+                    for child in &entry.sub_str {
+                        let exact = child.as_str() == name;
+                        if !exact && !equivalent(child, name) {
+                            continue;
+                        }
+                        let path = join_name(&resolved, child);
+                        let rank = self.origin_id_of(&path).unwrap_or(u32::MAX);
+                        let better = match best {
+                            None => true,
+                            Some((best_child, best_rank, best_exact)) => {
+                                rank < best_rank
+                                    || (rank == best_rank && exact && !best_exact)
+                                    || (rank == best_rank
+                                        && exact == best_exact
+                                        && child.as_str() < best_child)
+                            }
+                        };
+                        if better {
+                            best = Some((child.as_str(), rank, exact));
+                        }
+                    }
+                    let (child, _, _) = best?;
+                    resolved = join_name(&resolved, child);
+                }
+            }
+        }
+        Some(Cow::Owned(resolved))
+    }
+
+    /// Source rank of a stored path: the first writer of the node or of its
+    /// first value descendant. Lower is higher priority.
+    fn origin_id_of(&self, key: &str) -> Option<u32> {
+        let value = self.value.get(key)?;
+        value
+            .origin
+            .or_else(|| self.first_descendant_origin_id(key))
+    }
+
+    pub(crate) fn get_value(
+        &self,
+        key: &ConfigKey<'_>,
+        separators: bool,
+    ) -> Option<ConfigValue<'_>> {
         let key = key.as_str();
-        if let Some(v) = self.value.get(key).and_then(|f| f.value.as_ref()) {
+        if let Some(v) = self.entry(key, separators).and_then(|f| f.value.as_ref()) {
             return Some(match v {
                 ConfigValue::StrRef(v) => ConfigValue::StrRef(v),
                 ConfigValue::Str(v) => ConfigValue::StrRef(v),
@@ -97,8 +187,9 @@ impl HashSource {
         &'a self,
         prefix: &ConfigKey<'_>,
         sub: &mut PartialKeyCollector<'a>,
+        separators: bool,
     ) {
-        if let Some(v) = self.value.get(prefix.as_str()) {
+        if let Some(v) = self.entry(prefix.as_str(), separators) {
             for k in v.sub_str.iter() {
                 sub.str_key.insert(k.as_str());
             }
@@ -115,9 +206,13 @@ impl HashSource {
     }
 
     /// Named child paths of a key, without building a collector set.
-    pub(crate) fn named_children<'a>(&'a self, key: &ConfigKey<'_>) -> Vec<&'a str> {
+    pub(crate) fn named_children<'a>(
+        &'a self,
+        key: &ConfigKey<'_>,
+        separators: bool,
+    ) -> Vec<&'a str> {
         let mut names: Vec<&'a str> = Vec::new();
-        if let Some(value) = self.value.get(key.as_str()) {
+        if let Some(value) = self.entry(key.as_str(), separators) {
             names.extend(value.sub_str.iter().map(String::as_str));
         }
         #[cfg(feature = "rand")]
@@ -132,72 +227,70 @@ impl HashSource {
     }
 
     /// Number of indexed children for a key (`max index + 1`).
-    pub(crate) fn child_count(&self, key: &ConfigKey<'_>) -> Option<usize> {
-        self.value
-            .get(key.as_str())
+    pub(crate) fn child_count(&self, key: &ConfigKey<'_>, separators: bool) -> Option<usize> {
+        self.entry(key.as_str(), separators)
             .and_then(|value| value.sub_int)
             .map(|max| max + 1)
     }
 
     /// `true` when the key has a value or at least one child key.
     #[inline]
-    pub(crate) fn has_entry(&self, key: &ConfigKey<'_>) -> bool {
+    pub(crate) fn has_entry(&self, key: &ConfigKey<'_>, separators: bool) -> bool {
         #[cfg(feature = "rand")]
         if self.random && super::source::random::is_random_path(key.as_str()) {
             return true;
         }
-        self.value
-            .get(key.as_str())
+        self.entry(key.as_str(), separators)
             .is_some_and(|v| v.value.is_some() || !v.sub_str.is_empty() || v.sub_int.is_some())
     }
 
     /// `true` when the key has registered child keys.
     #[inline]
-    pub(crate) fn has_children(&self, key: &ConfigKey<'_>) -> bool {
+    pub(crate) fn has_children(&self, key: &ConfigKey<'_>, separators: bool) -> bool {
         #[cfg(feature = "rand")]
         if self.random && key.as_str() == "random" {
             return true;
         }
-        self.value
-            .get(key.as_str())
+        self.entry(key.as_str(), separators)
             .is_some_and(|v| !v.sub_str.is_empty() || v.sub_int.is_some())
     }
 
     /// `true` when the key has indexed children.
     #[inline]
-    pub(crate) fn has_indexed_children(&self, key: &ConfigKey<'_>) -> bool {
-        self.value
-            .get(key.as_str())
+    pub(crate) fn has_indexed_children(&self, key: &ConfigKey<'_>, separators: bool) -> bool {
+        self.entry(key.as_str(), separators)
             .is_some_and(|v| v.sub_int.is_some())
     }
 
     /// `true` when the key has named children.
     #[inline]
-    pub(crate) fn has_named_children(&self, key: &ConfigKey<'_>) -> bool {
+    pub(crate) fn has_named_children(&self, key: &ConfigKey<'_>, separators: bool) -> bool {
         #[cfg(feature = "rand")]
         if self.random && key.as_str() == "random" {
             return true;
         }
-        self.value
-            .get(key.as_str())
+        self.entry(key.as_str(), separators)
             .is_some_and(|v| !v.sub_str.is_empty())
     }
 
     /// Child paths of a key, with named children sorted before indexed ones.
-    pub(crate) fn child_paths(&self, key: &str) -> Vec<String> {
-        let Some(value) = self.value.get(key) else {
+    pub(crate) fn child_paths(&self, key: &str, separators: bool) -> Vec<String> {
+        let Some(resolved) = self.resolve(key, separators) else {
+            return Vec::new();
+        };
+        let Some(value) = self.value.get(resolved.as_ref()) else {
             return Vec::new();
         };
         let mut names: Vec<&String> = value.sub_str.iter().collect();
         names.sort_unstable();
         let mut children: Vec<String> = names
             .into_iter()
-            .map(|child| join_name(key, child))
+            .map(|child| join_name(resolved.as_ref(), child))
             .collect();
         // `sub_int` is the largest index written, not the element count.
         if let Some(max) = value.sub_int {
             for index in 0..=max {
-                children.push(join_index(key, index));
+                children.push(join_index(resolved.as_ref(), index));
             }
         }
         children
@@ -205,17 +298,18 @@ impl HashSource {
 
     /// `true` when the key has a value.
     #[inline]
-    pub(crate) fn has_value(&self, key: &str) -> bool {
-        self.value
-            .get(key)
+    pub(crate) fn has_value(&self, key: &str, separators: bool) -> bool {
+        self.entry(key, separators)
             .is_some_and(|value| value.value.is_some())
     }
 
     /// Mark a key and all of its descendants as read.
-    pub(crate) fn mark_subtree(&self, key: &str, reads: &mut HashSet<Box<str>>) {
-        reads.insert(key.into());
-        for child in self.child_paths(key) {
-            self.mark_subtree(&child, reads);
+    pub(crate) fn mark_subtree(&self, key: &str, reads: &mut HashSet<Box<str>>, separators: bool) {
+        let resolved = self.resolve(key, separators);
+        let path = resolved.as_deref().unwrap_or(key);
+        reads.insert(path.into());
+        for child in self.child_paths(path, separators) {
+            self.mark_subtree(&child, reads, separators);
         }
     }
 
@@ -230,43 +324,35 @@ impl HashSource {
 
     /// The origin of a key, falling back to its first value descendant.
     #[allow(dead_code)]
-    pub(crate) fn origin_of(&self, key: &str) -> Option<Origin> {
-        let direct = self
-            .value
-            .get(key)
-            .and_then(|v| v.origin)
-            .and_then(|id| self.origins.get(id as usize));
-        direct
-            .or_else(|| self.first_descendant_origin(key))
-            .map(|source| Origin {
-                source: source.clone(),
-            })
+    pub(crate) fn origin_of(&self, key: &str, separators: bool) -> Option<Origin> {
+        let resolved = self.resolve(key, separators)?;
+        let id = self.origin_id_of(resolved.as_ref())?;
+        self.origins.get(id as usize).map(|source| Origin {
+            source: source.clone(),
+        })
     }
 
+    /// Origin id of the first value in a stored subtree.
     #[allow(dead_code)]
-    fn first_descendant_origin(&self, key: &str) -> Option<&String> {
+    fn first_descendant_origin_id(&self, key: &str) -> Option<u32> {
         let value = self.value.get(key)?;
         if let Some(id) = value.origin {
-            return self.origins.get(id as usize);
+            return Some(id);
         }
         let mut names: Vec<&String> = value.sub_str.iter().collect();
         names.sort_unstable();
         for child in names {
-            let child_key = if key.is_empty() {
-                child.clone()
-            } else {
-                format!("{key}.{child}")
-            };
-            if let Some(origin) = self.first_descendant_origin(&child_key) {
-                return Some(origin);
+            let child_key = join_name(key, child);
+            if let Some(id) = self.first_descendant_origin_id(&child_key) {
+                return Some(id);
             }
         }
         // `sub_int` is the largest index written, not the element count.
         if let Some(max) = value.sub_int {
             for index in 0..=max {
-                let child_key = format!("{key}[{index}]");
-                if let Some(origin) = self.first_descendant_origin(&child_key) {
-                    return Some(origin);
+                let child_key = join_index(key, index);
+                if let Some(id) = self.first_descendant_origin_id(&child_key) {
+                    return Some(id);
                 }
             }
         }
@@ -367,30 +453,46 @@ fn join_index(parent: &str, index: usize) -> String {
     format!("{parent}[{index}]")
 }
 
-fn allowed_key(path: &str, policy: &Strict) -> bool {
-    policy.allow_keys.iter().any(|key| key == path)
+fn allowed_key(path: &str, policy: &Strict, separators: bool) -> bool {
+    if !separators {
+        return policy.allow_keys.iter().any(|key| key == path)
+            || policy.allow_prefixes.iter().any(|prefix| {
+                path == prefix
+                    || path
+                        .strip_prefix(prefix.as_str())
+                        .is_some_and(|rest| rest.starts_with('.') || rest.starts_with('['))
+            });
+    }
+    let path = canonical(path);
+    policy.allow_keys.iter().any(|key| canonical(key) == path)
         || policy.allow_prefixes.iter().any(|prefix| {
+            let prefix = canonical(prefix);
             path == prefix
                 || path
-                    .strip_prefix(prefix)
+                    .strip_prefix(prefix.as_ref())
                     .is_some_and(|rest| rest.starts_with('.') || rest.starts_with('['))
         })
 }
 
-fn fully_unread(source: &HashSource, key: &str, reads: &HashSet<Box<str>>) -> bool {
+fn fully_unread(
+    source: &HashSource,
+    key: &str,
+    reads: &HashSet<Box<str>>,
+    separators: bool,
+) -> bool {
     if reads.contains(key) {
         return false;
     }
-    if source.has_value(key) {
+    if source.has_value(key, separators) {
         return true;
     }
-    let children = source.child_paths(key);
+    let children = source.child_paths(key, separators);
     if children.is_empty() {
         return true;
     }
     children
         .iter()
-        .all(|child| fully_unread(source, child, reads))
+        .all(|child| fully_unread(source, child, reads, separators))
 }
 
 fn severity_of(origin: Option<&Origin>, policy: &Strict) -> Severity {
@@ -409,9 +511,20 @@ pub(crate) fn collect_unknown(
     scope: &str,
     reads: &HashSet<Box<str>>,
     policy: &Strict,
+    separators: bool,
 ) -> Vec<UnknownKey> {
+    let scope = source
+        .resolve(scope, separators)
+        .unwrap_or(Cow::Borrowed(scope));
     let mut found = Vec::new();
-    walk_unknown(source, scope, reads, policy, &mut found);
+    walk_unknown(
+        source,
+        scope.as_ref(),
+        reads,
+        policy,
+        separators,
+        &mut found,
+    );
     found.sort_by(|left, right| left.path.cmp(&right.path));
     found
 }
@@ -421,14 +534,15 @@ fn walk_unknown(
     parent: &str,
     reads: &HashSet<Box<str>>,
     policy: &Strict,
+    separators: bool,
     found: &mut Vec<UnknownKey>,
 ) {
-    for child in source.child_paths(parent) {
-        if allowed_key(&child, policy) {
+    for child in source.child_paths(parent, separators) {
+        if allowed_key(&child, policy, separators) {
             continue;
         }
-        if fully_unread(source, &child, reads) {
-            let origin = source.origin_of(&child);
+        if fully_unread(source, &child, reads, separators) {
+            let origin = source.origin_of(&child, separators);
             let severity = severity_of(origin.as_ref(), policy);
             if severity != Severity::Allow {
                 found.push(UnknownKey {
@@ -438,7 +552,7 @@ fn walk_unknown(
                 });
             }
         } else {
-            walk_unknown(source, &child, reads, policy, found);
+            walk_unknown(source, &child, reads, policy, separators, found);
         }
     }
 }

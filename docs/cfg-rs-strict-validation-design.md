@@ -324,7 +324,9 @@ impl Default for Strict {
 Precedence for unknown keys (from highest to lowest):
 
 1. `allow_keys` (exact path) and `allow_prefixes` (path-prefix match) make the key
-   `Allow`, and it is not listed at all.
+   `Allow`, and it is not listed at all. By default both match in canonical key
+   form, so `max-connections` also allows `max_connections`; disabling
+   `separator_equivalence` makes the match exact.
 2. `source_policy[kind]` for the key's first-writer origin; when no entry is
    configured, the kind's default from §5.4.4 applies.
 3. `unknown_keys` for a key with no origin.
@@ -718,7 +720,7 @@ points (`get_report`, `get_predefined`, `get_predefined_report`); `get(key)` and
 
 #### 5.4.2 Enumeration, compression, and determinism
 
-`HashSource` stores a flat map from normalized path to a `HashValue` that
+`HashSource` stores a flat map from the path as written to a `HashValue` that
 registers its children (`sub_str: HashSet<String>`, `sub_int: Option<usize>` where
 the value is the child *count*). Enumeration is a recursive walk from the report
 prefix:

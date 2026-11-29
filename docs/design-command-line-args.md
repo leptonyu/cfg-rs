@@ -224,7 +224,7 @@ For each raw argument:
 | `--app.port=8080` | `app.port` = `"8080"` |
 | `--app_port=8080` | `app_port` = `"8080"` |
 | `--APP_PORT=8080` | `APP_PORT` = `"8080"` (case is not changed) |
-| `--app-port=8080` | `app_port` = `"8080"` (`-` becomes `_`) |
+| `--app-port=8080` | `app_port` = `"8080"` (equivalently matched) |
 | `--verbose` | `verbose` = `true` (`ConfigValue::Bool(true)`) |
 | `--verbose=false` | `verbose` = `"false"` (parsed as `bool` by `FromConfig`) |
 | `--name=` | `name` = `""` (explicitly empty) |
@@ -241,20 +241,24 @@ For each raw argument:
 
 Notes:
 
-- The name after `--` is used as typed, with one rewrite: every `-` becomes
-  `_`. There is no ASCII lowercasing, no `-` to `.` conversion and no `_` to
-  `.` conversion. The underscore is the field separator used by configuration
-  structs, so `--max-connections=10` overrides `max_connections` without a
-  second naming convention. Dots still express nesting, so `--app.port` is a
-  different key from `--app-port` (`app.port` versus `app_port`).
+- The name after `--` is used as typed. There is no ASCII lowercasing, no `-`
+  to `.` conversion and no `_` to `.` conversion. Dots express nesting, so
+  `--app.port` is a different key from `--app-port` (`app.port` versus
+  `app_port`).
+- `-` and `_` are equivalent for matching (unless the configuration disables
+  it with `separator_equivalence(false)`), not rewritten: a file key
+  `max-connections`, a field declared
+  `#[config(name = "max-connections")]`, and the lookup `max_connections` all
+  address the same value. The parser stores the flag name as typed, so
+  diagnostics show the spelling used on the command line.
 - `--KEY` without `=` maps to `true`. `--KEY=` is an explicit empty string;
   these are different inputs and both are supported.
-- After the `-` to `_` rewrite, the only further normalization is the one the
-  configuration key grammar already performs (`a.0` and `a[0]` denote the same
-  key). Duplicate detection runs on that normalized form, so
+- Duplicate detection normalizes `-` to `_` and applies the configuration key
+  grammar (`a.0` and `a[0]` denote the same key), so
   `--hosts.0=a --hosts[0]=b` and `--app-port=a --app_port=b` are duplicates.
-- Keys are otherwise stored as typed. Users who need a different mapping use
-  a custom parser (section 5).
+- Keys are stored as typed; separator equivalence is applied when looking a key
+  up, not when writing it. Users who need a different mapping use a custom
+  parser (section 5).
 - Arguments that do not start with `--` are ignored, including short options
   and positionals. This lets the parser coexist with application-specific
   argument handling.
@@ -459,10 +463,10 @@ Walking `ArgMatches` generically is not viable:
 2. `ArgsSource::load` converts the stored arguments to `Vec<String>` and calls
    `parser.parse(&args, builder)`.
 3. `CliArgsParser` validates the raw option name (non-empty, does not start
-   with `-`), rewrites `-` to `_`, normalizes the key through the existing key
-   grammar, rejects duplicates, then writes through
-   `ConfigSourceBuilder::set`. Validation runs before the rewrite so that
-   `---name` is rejected instead of becoming `_name`.
+   with `-`), normalizes it through the existing key grammar with `-` folded to
+   `_` for duplicate detection only, rejects duplicates, then writes the name
+   as typed through `ConfigSourceBuilder::set`. Validation runs before
+   normalization so that `---name` is rejected instead of becoming `_name`.
 4. `CacheConfigSource` caches the loaded values as it does for every other
    source.
 5. `allow_refresh()` keeps the default `false`, so `Configuration::refresh()`
