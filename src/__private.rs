@@ -15,3 +15,8 @@ pub use alloc::{
     vec,
     vec::Vec,
 };
+
+// Generated `#[validate(regex = "...")]` code names the regex crate through
+// this re-export, so callers do not need `regex` as a direct dependency.
+#[cfg(feature = "regex")]
+pub use regex;

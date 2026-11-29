@@ -64,6 +64,10 @@ let app: AppCfg = from_static_map!(AppCfg, { "port" => "8080" });
 assert_eq!(app.port, 8080);
 ```
 
+Pairs are converted with `ToString` (borrowing the expressions, not consuming
+them) and applied in the order written; a key written twice keeps the first
+value.
+
 ## Field attributes
 
 | Attribute | Purpose |
@@ -373,7 +377,9 @@ The library itself does not depend on `clap`.
 | `no_std` | `no_std` + `alloc` build; takes precedence over `std` |
 
 `full` enables `regex` too. Cargo features are additive, so to keep regex
-validation off, list the features you need instead of `full`.
+validation off, list the features you need instead of `full`. The generated
+`#[validate(regex = "...")]` code resolves the crate through `cfg-rs`, so
+enabling the feature is enough; no direct `regex` dependency is needed.
 
 `coarsetime` is deprecated and will be removed in 2.0. It only provides a
 `FromValue` impl for `coarsetime::Duration`; cfg-rs does not use it internally.

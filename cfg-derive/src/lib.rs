@@ -116,7 +116,10 @@ fn derive_config_struct(
         let decls = regex_map.values().map(|ident| {
             quote! {
                 static #ident: ::std::sync::OnceLock<
-                    ::core::result::Result<::regex::Regex, ::std::string::String>
+                    ::core::result::Result<
+                        #cfg_crate_path::__private::regex::Regex,
+                        ::std::string::String,
+                    >
                 > = ::std::sync::OnceLock::new();
             }
         });
@@ -1166,8 +1169,8 @@ fn build_validate_rule(
             let regex_ident = _regex_map.get(&key).expect("missing regex cache entry");
             let call = quote! {
                 match #regex_ident.get_or_init(|| {
-                    ::regex::Regex::new(#pattern)
-                        .map_err(|err| format!("invalid regex: {}", err))
+                    #crate_path::__private::regex::Regex::new(#pattern)
+                        .map_err(|err| #crate_path::__private::format!("invalid regex: {}", err))
                 }) {
                     ::core::result::Result::Ok(regex) => {
                         #crate_path::validate::validate_regex(
@@ -1530,4 +1533,27 @@ fn parse_unwrap_crate_path(attrs: &[Attribute]) -> Result<TokenStream> {
         })?;
     }
     Ok(crate_path)
+}
+
+#[cfg(all(test, feature = "regex"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn regex_validator_resolves_through_the_cfg_rs_reexport() {
+        let input: DeriveInput = syn::parse_quote! {
+            struct Email {
+                #[validate(regex = "^[a-z]+$")]
+                value: String,
+            }
+        };
+        let Data::Struct(data) = input.data else {
+            panic!("expected a struct");
+        };
+        let tokens = derive_config_struct(&input.ident, input.attrs, data)
+            .expect("derive output")
+            .to_string();
+        assert!(tokens.contains("__private :: regex :: Regex"), "{}", tokens);
+        assert!(tokens.contains("__private :: format !"), "{}", tokens);
+    }
 }
