@@ -31,7 +31,7 @@ impl ConfigSource for Cargo {
 
     fn load(&self, builder: &mut ConfigSourceBuilder<'_>) -> Result<(), ConfigError> {
         for (k, v) in &self.0 {
-            builder.set(k.as_str(), v.to_string());
+            builder.set_str(k.as_str(), v.to_string());
         }
         Ok(())
     }

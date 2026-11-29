@@ -160,7 +160,7 @@ impl ArgsParser for CliArgsParser {
         }
 
         for (key, value) in parsed {
-            out.set(key.as_str(), value);
+            out.set_str(key.as_str(), value);
         }
         Ok(())
     }

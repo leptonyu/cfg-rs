@@ -996,18 +996,19 @@ fn build_validate_block(
     let key = field.ren.as_str();
     let is_option = option_inner(&field.ty).is_some();
 
-    let field_key_init = quote! {
-        let field_key_value = {
+    // The qualified key is only needed when a rule fails; building it lazily
+    // keeps the success path allocation-free. Each use creates a temporary
+    // closure so the shared borrow of `context` ends before `note_error`.
+    let field_key_expr = quote! {
+        &(|| {
             let current_key = context.current_key();
             if current_key.is_empty() {
                 #crate_path::__private::ToString::to_string(#key)
             } else {
                 #crate_path::__private::format!("{}.{}", current_key, #key)
             }
-        };
-        let field_key = || field_key_value.clone();
+        })
     };
-    let field_key_expr = quote! { &field_key };
 
     let value_expr = if is_option {
         quote! { value }
@@ -1031,7 +1032,6 @@ fn build_validate_block(
 
     if is_option {
         quote! {
-            #field_key_init
             let mut __cfg_failed = false;
             if let ::core::option::Option::Some(value) = __cfg_value.as_ref() {
                 #(#checks)*
@@ -1039,7 +1039,6 @@ fn build_validate_block(
         }
     } else {
         quote! {
-            #field_key_init
             let mut __cfg_failed = false;
             #(#checks)*
         }
@@ -1299,11 +1298,7 @@ fn build_struct_validate_block(rules: &[ValidateRule], crate_path: &TokenStream)
     }) {
         return quote! {};
     }
-    let key_init = quote! {
-        let field_key_value = context.current_key();
-        let field_key = || field_key_value.clone();
-    };
-    let field_key_expr = quote! { &field_key };
+    let field_key_expr = quote! { &(|| context.current_key()) };
     let checks: Vec<TokenStream> = rules
         .iter()
         .filter_map(|rule| match rule {
@@ -1334,7 +1329,6 @@ fn build_struct_validate_block(rules: &[ValidateRule], crate_path: &TokenStream)
         })
         .collect();
     quote! {
-        #key_init
         #(#checks)*
     }
 }

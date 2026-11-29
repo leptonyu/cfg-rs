@@ -1,4 +1,5 @@
 //! In memory source.
+use alloc::borrow::ToOwned;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -26,11 +27,12 @@ pub struct ConfigSourceBuilder<'a> {
     map: &'a mut HashMap<String, HashValue>,
     origin: Option<u32>,
     count: usize,
+    random: &'a mut bool,
 }
 
 impl HashValue {
     #[inline]
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             sub_str: HashSet::new(),
             sub_int: None,
@@ -40,7 +42,7 @@ impl HashValue {
     }
 
     #[inline]
-    fn push_val<V: Into<ConfigValue<'static>>>(&mut self, val: V, origin: Option<u32>) {
+    pub(crate) fn push_val<V: Into<ConfigValue<'static>>>(&mut self, val: V, origin: Option<u32>) {
         if self.value.is_none() {
             self.value = Some(val.into());
             self.origin = origin;
@@ -63,14 +65,106 @@ impl HashValue {
     }
 }
 
+/// `true` for a single-segment key.
+fn is_flat_key(key: &str) -> bool {
+    !key.is_empty() && !key.contains(['.', '[', ']']) && key.parse::<usize>().is_err()
+}
+
+/// `true` for a dot-separated path without brackets or empty segments.
+fn is_dotted_path(key: &str) -> bool {
+    key.contains('.')
+        && !key.contains(['[', ']'])
+        && !key.starts_with('.')
+        && !key.ends_with('.')
+        && !key.contains("..")
+        && !key
+            .split('.')
+            .any(|segment| segment.parse::<usize>().is_ok())
+}
+
+/// Insert a flat key and register it on the root entry.
+fn insert_flat<V: Into<ConfigValue<'static>>>(
+    map: &mut HashMap<String, HashValue>,
+    key: &str,
+    value: V,
+    origin: Option<u32>,
+) {
+    map.entry(String::new())
+        .or_insert_with(HashValue::new)
+        .sub_str
+        .insert(key.to_owned());
+    map.entry(key.to_owned())
+        .or_insert_with(HashValue::new)
+        .push_val(value, origin);
+}
+
+/// Insert a dot-separated path from slices.
+fn insert_path<V: Into<ConfigValue<'static>>>(
+    map: &mut HashMap<String, HashValue>,
+    key: &str,
+    value: V,
+    origin: Option<u32>,
+) {
+    let mut offset = 0;
+    while let Some(rel) = key[offset..].find('.') {
+        let dot = offset + rel;
+        let segment = &key[offset..dot];
+        let parent = &key[..offset.saturating_sub(1)];
+        map.entry(parent.to_owned())
+            .or_insert_with(HashValue::new)
+            .sub_str
+            .insert(segment.to_owned());
+        offset = dot + 1;
+    }
+    let leaf = &key[offset..];
+    let parent = &key[..offset.saturating_sub(1)];
+    map.entry(parent.to_owned())
+        .or_insert_with(HashValue::new)
+        .sub_str
+        .insert(leaf.to_owned());
+    map.entry(key.to_owned())
+        .or_insert_with(HashValue::new)
+        .push_val(value, origin);
+}
+
 impl<'a> ConfigSourceBuilder<'a> {
-    pub(crate) fn new(map: &'a mut HashMap<String, HashValue>, origin: Option<u32>) -> Self {
+    pub(crate) fn new(
+        map: &'a mut HashMap<String, HashValue>,
+        origin: Option<u32>,
+        random: &'a mut bool,
+    ) -> Self {
         Self {
             key: vec![],
             map,
             origin,
             count: 0,
+            random,
         }
+    }
+
+    /// Resolve `random.*` keys on demand for the source being built.
+    pub(crate) fn enable_random(&mut self) {
+        *self.random = true;
+    }
+
+    /// Insert a key that is already a full path.
+    ///
+    /// Used when a source copies pre-normalized keys (cache reload, environment,
+    /// arguments); nested adaptors keep using [`set`](Self::set).
+    pub(crate) fn set_str<V: Into<ConfigValue<'static>>>(&mut self, key: &str, value: V) {
+        if self.key.is_empty() {
+            if is_flat_key(key) {
+                insert_flat(self.map, key, value.into(), self.origin);
+                self.count += 1;
+                return;
+            }
+            if is_dotted_path(key) {
+                insert_path(self.map, key, value.into(), self.origin);
+                self.count += 1;
+                return;
+            }
+        }
+        self.set(key, value);
     }
 }
 

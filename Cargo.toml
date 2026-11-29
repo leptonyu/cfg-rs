@@ -11,7 +11,7 @@ name = "cfg-rs"
 readme = 'README.md'
 repository = 'https://github.com/leptonyu/cfg-rs'
 rust-version = "1.85.0"
-version = "1.2.1"
+version = "1.2.2"
 
 [package.metadata.docs.rs]
 features = ['full']
@@ -40,7 +40,7 @@ std = []
 no_std = []
 
 [dependencies]
-cfg-derive = { path = './cfg-derive', version = '=1.2.1' }
+cfg-derive = { path = './cfg-derive', version = '=1.2.2' }
 spin = { version = "0.12.3", default-features = false, features = ["spin_mutex"] }
 serde_json = { version = "1.0.151", optional = true, default-features = false, features = ["alloc"] }
 log = { version = "0.4.34", optional = true, default-features = false }

@@ -38,19 +38,23 @@ use crate::{ConfigError, ConfigValue, Configuration, FromConfig};
 /// It is not recommended for use in production code.
 #[macro_export]
 macro_rules! from_static_map {
-    ( $ty:ty, { $( $key:expr => $value:expr ),* $(,)? } ) => {{
+    ( $ty:ty, {} ) => {{
+        let __cfg_pairs: [(
+            $crate::__private::String,
+            $crate::__private::String,
+        ); 0] = [];
+        $crate::from_map::<$ty, _, _, _>(__cfg_pairs, "").expect("from_static_map failed")
+    }};
+    ( $ty:ty, { $( $key:expr => $value:expr ),+ $(,)? } ) => {{
         #[allow(unused_imports)]
         use $crate::__private::ToString as _;
-        let __cfg_pairs: $crate::__private::Vec<(
-            $crate::__private::String,
-            $crate::__private::String,
-        )> = $crate::__private::vec![
+        let __cfg_pairs = [
             $(
                 (
                     $key.to_string(),
                     $value.to_string(),
                 )
-            ),*
+            ),+
         ];
         $crate::from_map::<$ty, _, _, _>(__cfg_pairs, "").expect("from_static_map failed")
     }};
@@ -89,13 +93,17 @@ pub fn from_map<
     map: I,
     prefix: &str,
 ) -> Result<T, ConfigError> {
-    let mut builder = Configuration::builder();
+    let mut map = map.into_iter();
+    let (lower, upper) = map.size_hint();
+    let mut builder = Configuration::builder()
+        .transient()
+        .reserve_values(upper.unwrap_or(lower));
     for (k, v) in map {
         builder = builder.set(k, v);
     }
     #[cfg(feature = "rand")]
     {
-        builder = builder.random();
+        builder = builder.enable_random();
     }
     builder.build()?.get(prefix)
 }
@@ -125,10 +133,10 @@ pub fn from_map<
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 #[allow(unused_mut)]
 pub fn from_env<T: FromConfig>(prefix: &str) -> Result<T, ConfigError> {
-    let mut builder = Configuration::builder().env(prefix);
+    let mut builder = Configuration::builder().env(prefix).transient();
     #[cfg(feature = "rand")]
     {
-        builder = builder.random();
+        builder = builder.enable_random();
     }
     builder.build()?.get("")
 }

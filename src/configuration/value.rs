@@ -222,6 +222,13 @@ impl<V: FromConfig> FromConfig for Option<V> {
         context: &mut ConfigContext<'_>,
         value: Option<ConfigValue<'_>>,
     ) -> Result<Self, ConfigError> {
+        if value.is_none()
+            && !context.has_field_default()
+            && V::absent_is_none()
+            && !(context.strict_shapes() && context.has_children())
+        {
+            return Ok(None);
+        }
         if context.strict_presence() {
             let present = context.is_present();
             if !present && !context.has_field_default() {
@@ -266,7 +273,7 @@ impl<V: FromConfig> FromConfig for Vec<V> {
         }
         let mut vs = vec![];
         let mut failed = false;
-        if let Some(count) = context.collect_keys().int_key {
+        if let Some(count) = context.child_count() {
             for i in 0..count {
                 match context.do_parse_config::<V, _>(i, None, &mut HashSet::new()) {
                     Ok(value) => vs.push(value),
@@ -313,7 +320,7 @@ macro_rules! impl_map_hash {
             ) -> Result<Self, ConfigError> {
                 check_map_shape(context, value.as_ref())?;
                 let mut vs = $name:: $($ctor)+;
-                let mut keys: Vec<&str> = context.collect_keys().str_key.into_iter().collect();
+                let mut keys = context.named_children();
                 keys.sort_unstable();
                 let mut failed = false;
                 for k in keys {
@@ -349,7 +356,7 @@ macro_rules! impl_map {
             ) -> Result<Self, ConfigError> {
                 check_map_shape(context, value.as_ref())?;
                 let mut vs = $name:: $($ctor)+;
-                let mut keys: Vec<&str> = context.collect_keys().str_key.into_iter().collect();
+                let mut keys = context.named_children();
                 keys.sort_unstable();
                 let mut failed = false;
                 for k in keys {
@@ -399,6 +406,11 @@ pub trait FromValue: Sized {
 }
 
 impl<V: FromValue> FromConfig for V {
+    #[inline]
+    fn absent_is_none() -> bool {
+        true
+    }
+
     #[inline]
     fn from_config(
         context: &mut ConfigContext<'_>,
@@ -462,10 +474,12 @@ impl<V: FromStringValue> FromValue for V {
 
 #[inline]
 fn bool_from_str_value(context: &mut ConfigContext<'_>, value: &str) -> Result<bool, ConfigError> {
-    match &value.to_lowercase()[..] {
-        "true" | "yes" => Ok(true),
-        "false" | "no" => Ok(false),
-        _ => Err(context.parse_error(value)),
+    if value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("yes") {
+        Ok(true)
+    } else if value.eq_ignore_ascii_case("false") || value.eq_ignore_ascii_case("no") {
+        Ok(false)
+    } else {
+        Err(context.parse_error(value))
     }
 }
 
@@ -665,9 +679,11 @@ macro_rules! impl_enum {
     ($x:path {$($($k:pat_param)|* => $v:expr)+ }) => {
         impl $crate::FromStringValue for $x {
             fn from_str_value(context: &mut $crate::ConfigContext<'_>, value: &str) -> Result<Self, $crate::ConfigError> {
-                match &value.to_lowercase()[..] {
+                let original = value;
+                let lowered = $crate::__private::lowercase_if_needed(original);
+                match lowered.as_ref() {
                     $($($k)|* => Ok($v),)+
-                    _ => Err(context.parse_error(value)),
+                    _ => Err(context.parse_error(original)),
                 }
             }
         }

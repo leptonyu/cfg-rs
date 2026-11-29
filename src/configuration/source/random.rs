@@ -6,6 +6,39 @@ use super::super::value::RandValue;
 use super::{ConfigSource, ConfigSourceBuilder};
 use crate::{ConfigError, ConfigValue};
 
+/// Child key names of the `random` namespace.
+pub(crate) const CHILD_KEYS: [&str; 12] = [
+    "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
+];
+
+/// Resolve a full `random.*` key to its generator variant.
+///
+/// The random source registers no keys; [`ConfigSource`] lookups call this on
+/// demand through the in-memory source, so a
+/// configuration build does not materialize the twelve entries.
+pub(crate) fn from_key(key: &str) -> Option<RandValue> {
+    Some(match key.strip_prefix("random.")? {
+        "u8" => RandValue::U8,
+        "u16" => RandValue::U16,
+        "u32" => RandValue::U32,
+        "u64" => RandValue::U64,
+        "u128" => RandValue::U128,
+        "usize" => RandValue::Usize,
+        "i8" => RandValue::I8,
+        "i16" => RandValue::I16,
+        "i32" => RandValue::I32,
+        "i64" => RandValue::I64,
+        "i128" => RandValue::I128,
+        "isize" => RandValue::Isize,
+        _ => return None,
+    })
+}
+
+/// `true` for the `random` namespace root and its twelve leaf keys.
+pub(crate) fn is_random_path(key: &str) -> bool {
+    key == "random" || from_key(key).is_some()
+}
+
 /// Random source.
 #[allow(missing_debug_implementations, missing_copy_implementations)]
 pub(crate) struct Random;
@@ -16,18 +49,7 @@ impl ConfigSource for Random {
     }
 
     fn load(&self, source: &mut ConfigSourceBuilder<'_>) -> Result<(), ConfigError> {
-        source.set("random.u8", RandValue::U8);
-        source.set("random.u16", RandValue::U16);
-        source.set("random.u32", RandValue::U32);
-        source.set("random.u64", RandValue::U64);
-        source.set("random.u128", RandValue::U128);
-        source.set("random.usize", RandValue::Usize);
-        source.set("random.i8", RandValue::I8);
-        source.set("random.i16", RandValue::I16);
-        source.set("random.i32", RandValue::I32);
-        source.set("random.i64", RandValue::I64);
-        source.set("random.i128", RandValue::I128);
-        source.set("random.isize", RandValue::Isize);
+        source.enable_random();
         Ok(())
     }
 }
@@ -112,7 +134,7 @@ mod extra_tests {
     use crate::{Configuration, source::ConfigSource, test::TestConfigExt};
 
     #[test]
-    fn source_registers_every_random_key() {
+    fn random_keys_resolve_without_registration() {
         let source = Random;
         assert_eq!(source.name(), "random_generator");
 
@@ -120,7 +142,8 @@ mod extra_tests {
         {
             let mut builder = hash_source.prefixed();
             source.load(&mut builder).unwrap();
-            assert_eq!(builder.count(), 12);
+            assert_eq!(builder.count(), 0);
+            assert!(hash_source.value.is_empty());
         }
 
         let config = Configuration::builder()
@@ -143,6 +166,58 @@ mod extra_tests {
         ] {
             assert!(config.get::<String>(key).is_ok(), "missing {key}");
         }
+    }
+
+    #[test]
+    fn random_keys_need_the_source() {
+        let config = Configuration::builder().build().unwrap();
+        assert!(matches!(
+            config.get::<u8>("random.u8"),
+            Err(ConfigError::ConfigNotFound(_))
+        ));
+    }
+
+    #[test]
+    fn explicit_values_override_random_keys() {
+        let config = Configuration::builder()
+            .set("random.u8", 7u8)
+            .random()
+            .build()
+            .unwrap();
+        assert_eq!(config.get::<u8>("random.u8").unwrap(), 7);
+    }
+
+    #[test]
+    fn strict_presence_sees_random_keys() {
+        let config = Configuration::builder()
+            .random()
+            .strict(crate::Strict::default())
+            .build()
+            .unwrap();
+        let value: Option<u8> = config.get("random.u8").unwrap();
+        assert!(value.is_some());
+    }
+
+    #[test]
+    fn random_parent_exposes_its_children() {
+        let config = Configuration::builder().random().build().unwrap();
+        let children: std::collections::HashMap<String, String> = config.get("random").unwrap();
+        assert_eq!(children.len(), 12);
+        assert!(children.contains_key("u8"));
+        assert!(children.contains_key("isize"));
+    }
+
+    #[test]
+    fn random_placeholders_resolve_through_from_map() {
+        #[derive(Debug, crate::FromConfig)]
+        #[config(crate = "crate")]
+        struct Placeholder {
+            id: u64,
+        }
+
+        let value: Placeholder = crate::from_map([("id", "${random.u64}")], "").unwrap();
+        let other: Placeholder = crate::from_map([("id", "${random.u64}")], "").unwrap();
+        assert_ne!(value.id, other.id);
     }
 
     #[test]

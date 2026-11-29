@@ -3,7 +3,8 @@ use crate::sys::HashSet;
 use crate::sys::RefCell;
 
 use crate::{ConfigError, impl_cache};
-use alloc::string::{String, ToString};
+use alloc::string::String;
+use core::fmt::Write as _;
 
 /// Config key, [ConfigSource](source/trait.ConfigSource.html) use this key to access config properties.
 ///
@@ -156,7 +157,7 @@ impl PartialKey<'_> {
         match self {
             PartialKey::Int(i) => {
                 key_long.push('[');
-                key_long.push_str(&i.to_string());
+                let _ = write!(key_long, "{i}");
                 key_long.push(']');
             }
             PartialKey::Str(v) => {

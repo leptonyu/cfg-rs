@@ -16,7 +16,15 @@ impl ConfigSource for PrefixEnvironment {
     fn load(&self, builder: &mut ConfigSourceBuilder<'_>) -> Result<(), ConfigError> {
         for (k, v) in vars() {
             if let Some(kk) = k.strip_prefix(&self.0) {
-                builder.set(&kk.to_lowercase().replace('_', "."), v);
+                let mut key = String::with_capacity(kk.len());
+                for ch in kk.chars() {
+                    if ch == '_' {
+                        key.push('.');
+                    } else {
+                        key.extend(ch.to_lowercase());
+                    }
+                }
+                builder.set_str(&key, v);
             }
         }
         Ok(())
