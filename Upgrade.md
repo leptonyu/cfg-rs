@@ -338,6 +338,14 @@ matches now so a 2.0 addition is a compile-time no-op for you.
   default features but still wanted `std`, add `features = ["std"]`.
 - `--all-features` is invalid because it enables both `std` and `no_std`; use
   `--features full`.
+- `from_static_map!` converts its pairs in declaration order instead of through
+  a `HashMap`, so a key written twice keeps the first value (1.x kept the last).
+  The macro is usable from `no_std` callers, and 1.2.1 restores the 1.x
+  `to_string()` conversion, so owned and borrowed expressions both work again
+  (1.2.0 required references).
+- `#[validate(regex = "...")]` resolves the `regex` crate through `cfg-rs` as
+  of 1.2.1 / `cfg-derive` 1.2.1, so enabling the `regex` feature no longer
+  requires a direct `regex` dependency.
 
 ### 5.2 2.0 notes
 

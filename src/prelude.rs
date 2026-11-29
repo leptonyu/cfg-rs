@@ -9,6 +9,15 @@ use crate::{ConfigError, ConfigValue, Configuration, FromConfig};
 /// The values in the map are string values, e.g. "8080".
 /// This macro will panic if any required config is missing or
 /// if any config value cannot be parsed into the expected type.
+///
+/// Keys and values may be any expression that can be converted to a string
+/// (normally through [`Display`](core::fmt::Display)); they are borrowed for
+/// the conversion, so owned values stay usable after the macro call. Pairs are
+/// applied in the declared order, and a repeated key keeps the first value,
+/// the same rule
+/// [`ConfigurationBuilder::values`](crate::ConfigurationBuilder::values)
+/// applies.
+///
 /// # Example
 /// ```rust
 /// use cfg_rs::*;
@@ -30,14 +39,16 @@ use crate::{ConfigError, ConfigValue, Configuration, FromConfig};
 #[macro_export]
 macro_rules! from_static_map {
     ( $ty:ty, { $( $key:expr => $value:expr ),* $(,)? } ) => {{
+        #[allow(unused_imports)]
+        use $crate::__private::ToString as _;
         let __cfg_pairs: $crate::__private::Vec<(
             $crate::__private::String,
             $crate::__private::String,
         )> = $crate::__private::vec![
             $(
                 (
-                    $crate::__private::ToString::to_string($key),
-                    $crate::__private::ToString::to_string($value),
+                    $key.to_string(),
+                    $value.to_string(),
                 )
             ),*
         ];
@@ -262,6 +273,53 @@ mod extra_tests {
     #[should_panic(expected = "from_static_map failed")]
     fn from_static_map_panics_on_missing_values() {
         let _: App = from_static_map!(App, { "port" => "1" });
+    }
+
+    #[test]
+    fn from_static_map_borrows_owned_expressions() {
+        let key = String::from("port");
+        let port = 8080u16;
+        let host = String::from("h");
+        let app: App = from_static_map!(App, { key => port, "host" => host });
+        assert_eq!(
+            app,
+            App {
+                port: 8080,
+                host: "h".to_string(),
+            }
+        );
+        // The macro borrows its arguments instead of consuming them.
+        assert_eq!(key, "port");
+        assert_eq!(port, 8080);
+        assert_eq!(host, "h");
+    }
+
+    #[test]
+    fn from_static_map_accepts_an_empty_map() {
+        #[derive(Debug, PartialEq, FromConfig)]
+        #[config(crate = "crate")]
+        struct Defaults {
+            #[config(default = "demo")]
+            name: String,
+        }
+        let cfg: Defaults = from_static_map!(Defaults, {});
+        assert_eq!(cfg.name, "demo");
+    }
+
+    #[test]
+    fn from_static_map_keeps_the_first_duplicate_key() {
+        let app: App = from_static_map!(App, {
+            "port" => "1",
+            "port" => "2",
+            "host" => "h",
+        });
+        assert_eq!(
+            app,
+            App {
+                port: 1,
+                host: "h".to_string(),
+            }
+        );
     }
 
     #[cfg(cfg_rs_std)]
