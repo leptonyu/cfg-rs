@@ -55,7 +55,7 @@ pub struct Yaml(Vec<yaml_rust2::Yaml>);
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::{source::inline_source, test::source_test_suit};
+    use crate::{source::inline_source, test::source_suite::source_test_suit};
 
     #[test]
     #[allow(unused_qualifications)]

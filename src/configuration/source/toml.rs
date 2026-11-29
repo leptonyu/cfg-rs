@@ -37,15 +37,12 @@ impl ConfigSourceParser for Toml {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
-#[cfg(test)]
+#[cfg(all(test, cfg_rs_std))]
 mod test {
     use super::*;
-    #[cfg(cfg_rs_std)]
     use crate::source::inline_source;
-    #[cfg(cfg_rs_std)]
-    use crate::test::source_test_suit;
+    use crate::test::source_suite::source_test_suit;
 
-    #[cfg(cfg_rs_std)]
     #[test]
     #[allow(unused_qualifications)]
     fn inline_test() -> Result<(), ConfigError> {
