@@ -38,13 +38,11 @@ impl ConfigSourceParser for Json {
 }
 
 #[cfg_attr(coverage_nightly, coverage(off))]
-#[cfg(test)]
+#[cfg(all(test, cfg_rs_std))]
 mod test {
-    #[cfg(cfg_rs_std)]
-    use crate::{inline_source, test::source_test_suit};
-    use crate::ConfigError;
+    use super::*;
+    use crate::{inline_source, test::source_suite::source_test_suit};
 
-    #[cfg(cfg_rs_std)]
     #[test]
     #[allow(unused_qualifications)]
     fn inline_test() -> Result<(), ConfigError> {

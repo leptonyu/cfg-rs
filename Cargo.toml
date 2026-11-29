@@ -4,7 +4,6 @@ categories = ['config']
 description = 'A rust configuration loader'
 documentation = 'https://docs.rs/cfg-rs/'
 edition = "2024"
-homepage = 'https://github.com/leptonyu/cfg-rs'
 keywords = ['configuration', 'config', 'settings', 'env', 'environment']
 license = 'MIT'
 name = "cfg-rs"

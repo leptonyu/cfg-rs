@@ -40,7 +40,7 @@ impl ConfigSourceParser for Ini {
 #[cfg_attr(coverage_nightly, coverage(off))]
 #[cfg(test)]
 mod test {
-    use crate::{inline_source, test::source_test_suit, ConfigError};
+    use crate::{inline_source, test::source_suite::source_test_suit, ConfigError};
 
     #[test]
     #[allow(unused_qualifications)]
