@@ -33,9 +33,7 @@ use self::value::ConfigValue;
 #[cfg(any(cfg_rs_std, test))]
 use cfg_derive::FromConfig;
 
-use self::source::{
-    ConfigSource, ConfigSourceAdaptor, ConfigSourceParser, memory::ConfigSourceBuilder,
-};
+use self::source::{ConfigSource, ConfigSourceAdaptor, ConfigSourceParser};
 #[cfg(cfg_rs_std)]
 use self::source::{
     SourceOption, cargo::Cargo, environment::PrefixEnvironment, register_by_ext, register_files,
@@ -46,7 +44,7 @@ pub(crate) mod storage;
 pub(crate) mod strict;
 pub(crate) mod value;
 
-pub(crate) use self::storage::{HashSource, collect_unknown};
+pub(crate) use self::storage::{CacheConfigSource, HashSource, collect_unknown};
 
 /// Generate config instance from configuration.
 ///
@@ -58,6 +56,17 @@ pub trait FromConfig: Sized {
         context: &mut ConfigContext<'_>,
         value: Option<ConfigValue<'_>>,
     ) -> Result<Self, ConfigError>;
+
+    /// `true` when an absent value can only mean `None` for `Option<Self>`.
+    ///
+    /// Scalar values derive from [`FromValue`](crate::FromValue) and never
+    /// produce a default without a field default; containers and structs need
+    /// the full parse. Used to avoid building a `ConfigNotFound` error that
+    /// `Option` immediately discards.
+    #[doc(hidden)]
+    fn absent_is_none() -> bool {
+        false
+    }
 }
 
 /// Config with prefix. This trait is auto derived by [FromConfig](macro@crate::FromConfig).
@@ -476,6 +485,13 @@ impl<'a> ConfigContext<'a> {
         val: &str,
         history: &mut HashSet<String>,
     ) -> Result<(bool, Option<ConfigValue<'a>>), ConfigError> {
+        if !val
+            .as_bytes()
+            .iter()
+            .any(|&b| b == b'$' || b == b'\\' || b == b'}')
+        {
+            return Ok((true, None));
+        }
         let source = self.source;
         let refs = self.refs;
         let pat: &[_] = &['$', '\\', '}'];
@@ -577,8 +593,18 @@ impl<'a> ConfigContext<'a> {
     ) -> Result<T, ConfigError> {
         let mark = self.key.push(partial_key);
         self.note_read();
-        let field_default = default_value.as_ref().map(ConfigValue::clone_static);
-        let value = match self.source.get_value(&self.key).or(default_value) {
+        let source_value = self.source.get_value(&self.key);
+        // The default is only consulted when the key is absent or explicitly
+        // empty; cloning it eagerly allocates for every configured field that
+        // declares one.
+        let uses_default =
+            default_value.is_some() && source_value.as_ref().is_none_or(ConfigValue::is_empty_str);
+        let field_default = if uses_default {
+            default_value.as_ref().map(ConfigValue::clone_static)
+        } else {
+            None
+        };
+        let value = match source_value.or(default_value) {
             Some(ConfigValue::StrRef(s)) => match self.parse_placeholder(&self.key, s, history)? {
                 (true, _) => Some(ConfigValue::StrRef(s)),
                 (false, v) => v,
@@ -652,57 +678,15 @@ impl<'a> ConfigContext<'a> {
         self.source.collect_keys(&self.key, &mut c);
         c
     }
-}
 
-/// Cacheable source.
-pub(crate) struct CacheConfigSource<L: ConfigSource> {
-    cache: Mutex<(Option<HashSource>, bool)>,
-    origin: L,
-}
-
-impl<L: ConfigSource> CacheConfigSource<L> {
-    pub(crate) fn new(origin: L) -> Self {
-        Self {
-            cache: Mutex::new((None, false)),
-            origin,
-        }
-    }
-}
-
-impl<L: ConfigSource> ConfigSource for CacheConfigSource<L> {
-    fn name(&self) -> &str {
-        self.origin.name()
+    /// Named children of the current key, ready for map parsing.
+    pub(crate) fn named_children(&self) -> Vec<&'a str> {
+        self.source.named_children(&self.key)
     }
 
-    fn load(&self, builder: &mut ConfigSourceBuilder<'_>) -> Result<(), ConfigError> {
-        let mut g = self.cache.lock_c()?;
-        let _c = builder.count();
-        if g.1 || g.0.is_none() {
-            let mut source = HashSource::new(format!("cache:{}", self.origin.name()));
-            self.origin.load(&mut source.prefixed())?;
-            *g = (Some(source), false);
-        }
-        let v = g.0.as_ref().expect("NP").load(builder);
-        cfg_log!(
-            builder.count() > _c =>
-            log::Level::Info,
-            "Config source {} loaded.",
-            self.name()
-        );
-        v
-    }
-
-    fn allow_refresh(&self) -> bool {
-        self.origin.allow_refresh()
-    }
-
-    fn refreshable(&self) -> Result<bool, ConfigError> {
-        if !self.allow_refresh() {
-            return Ok(false);
-        }
-        let flag = self.origin.refreshable()?;
-        self.cache.lock_c()?.1 = flag;
-        Ok(flag)
+    /// Number of indexed children of the current key.
+    pub(crate) fn child_count(&self) -> Option<usize> {
+        self.source.child_count(&self.key)
     }
 }
 
@@ -1025,6 +1009,31 @@ impl Configuration {
         Ok(self)
     }
 
+    /// Merge an in-memory source directly into the configuration.
+    ///
+    /// The fluent builder and the predefined stack already hold a fully built
+    /// [`HashSource`]; loading it through [`CacheConfigSource`] would clone
+    /// every key and value twice more. Merging moves the entries into the
+    /// configuration, while a snapshot keeps the values available to
+    /// `refresh()` in the loader slot that `source_names` reports.
+    pub(crate) fn add_hash_source(
+        mut self,
+        source: HashSource,
+        snapshot: bool,
+    ) -> Result<Self, ConfigError> {
+        if self.max <= self.loaders.len() {
+            return Err(ConfigError::TooManyInstances(self.max));
+        }
+        let snapshot = snapshot.then(|| source.snapshot());
+        let name = source.name().to_owned();
+        let origin = self.source.intern_origin(&name);
+        self.source.merge(source, Some(origin));
+        if let Some(snapshot) = snapshot {
+            self.loaders.push(Box::new(snapshot));
+        }
+        Ok(self)
+    }
+
     #[cfg(cfg_rs_std)]
     pub(crate) fn add_file(self, path: PathBuf, required: bool) -> Result<Self, ConfigError> {
         register_by_ext(self, path, required)
@@ -1313,6 +1322,8 @@ pub struct ConfigurationBuilder {
     values: HashSource,
     has_values: bool,
     strict: Option<Strict>,
+    random: bool,
+    refresh_snapshot: bool,
 }
 
 impl ConfigurationBuilder {
@@ -1322,6 +1333,8 @@ impl ConfigurationBuilder {
             values: HashSource::new("builder"),
             has_values: false,
             strict: None,
+            random: false,
+            refresh_snapshot: true,
         }
     }
 
@@ -1329,7 +1342,10 @@ impl ConfigurationBuilder {
         if self.has_values {
             let values = core::mem::replace(&mut self.values, HashSource::new("builder"));
             self.has_values = false;
-            self.config = self.config.and_then(|config| config.add_source(values));
+            let snapshot = self.refresh_snapshot;
+            self.config = self
+                .config
+                .and_then(|config| config.add_hash_source(values, snapshot));
         }
         self
     }
@@ -1486,6 +1502,30 @@ impl ConfigurationBuilder {
         self.apply_source(move |config| config.add_source(source))
     }
 
+    /// Allow `random.*` lookups without registering a named source.
+    ///
+    /// Used by [`from_map`](crate::from_map) and
+    /// [`from_env`](crate::from_env), whose configuration is not exposed, so the
+    /// extra loader name would only cost allocations.
+    #[cfg(feature = "rand")]
+    pub(crate) fn enable_random(mut self) -> Self {
+        self.random = true;
+        self
+    }
+
+    /// The caller drops the finished configuration immediately, so it can never
+    /// be refreshed and needs no snapshot of the builder values.
+    pub(crate) fn transient(mut self) -> Self {
+        self.refresh_snapshot = false;
+        self
+    }
+
+    /// Reserve room for programmatic values.
+    pub(crate) fn reserve_values(mut self, additional: usize) -> Self {
+        self.values.reserve(additional);
+        self
+    }
+
     /// Register the random value source. Requires the `rand` feature.
     #[cfg(feature = "rand")]
     #[cfg_attr(docsrs, doc(cfg(feature = "rand")))]
@@ -1516,7 +1556,11 @@ impl ConfigurationBuilder {
     /// Finish the builder and return the resulting [`Configuration`].
     pub fn build(mut self) -> Result<Configuration, ConfigError> {
         let strict = self.strict.take();
+        let random = self.random;
         let mut config = self.flush_values().config?;
+        if random {
+            config.source.enable_random();
+        }
         config.strict = strict;
         Ok(config)
     }
@@ -1781,7 +1825,7 @@ impl PredefinedConfigurationBuilder {
         }
 
         // Layer 1, programming.
-        config = config.add_source(self.memory)?;
+        config = config.add_hash_source(self.memory, true)?;
 
         // Layer 2, command-line arguments.
         if let Some(args) = self.args {
@@ -1912,7 +1956,7 @@ impl Configuration {
     )]
     #[allow(deprecated)]
     pub fn register_kv<N: Into<String>>(self, name: N) -> ManualSource {
-        ManualSource::new(self, HashSource::new(name))
+        ManualSource::new(self, HashSource::new(name.into()))
     }
 }
 

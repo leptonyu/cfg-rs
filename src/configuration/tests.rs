@@ -724,6 +724,7 @@ mod cache_tests {
     };
 
     use super::*;
+    use crate::source::ConfigSourceBuilder;
 
     struct TestSource {
         loads: Arc<AtomicUsize>,
@@ -819,6 +820,20 @@ mod cache_tests {
             }
         }
         assert_eq!(source.name(), "origin");
+    }
+
+    #[test]
+    fn builder_values_survive_refresh() {
+        let (origin, _, refresh_flag, _) = TestSource::new();
+        let mut config = Configuration::builder()
+            .set("k", "v")
+            .source(origin)
+            .build()
+            .unwrap();
+
+        refresh_flag.store(true, Ordering::SeqCst);
+        assert!(config.refresh().unwrap());
+        assert_eq!(config.get::<String>("k").unwrap(), "v");
     }
 
     #[test]
