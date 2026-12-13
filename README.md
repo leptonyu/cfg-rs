@@ -78,6 +78,7 @@ value.
 | `#[config(as_type = "Wrapper")]` | Parse through a wrapper, store the plain value |
 | `#[config(retired = "old")]` | Report a removed key (or a list of keys) |
 | `#[config(renamed_from = "old.key")]` | Read an old absolute key and warn |
+| `#[config(embed)]` | Parse the field type at the parent's key (flatten its fields) |
 | `#[validate(...)]` | Reject invalid values after parsing |
 
 ### Defaults, renames and placeholders
@@ -100,6 +101,48 @@ struct AppCfg {
 `${key}` reads another key; `${key:fallback}` uses the fallback when that key
 is missing. `default = ...` values are parsed and validated like configured
 ones.
+
+### Embedded (flattened) fields
+
+`#[config(embed)]` (alias `#[config(flatten)]`) parses the field type at the
+parent's key instead of under a child key, so the embedded type's fields sit on
+the same level as the parent's. This is the cfg-rs equivalent of
+`#[serde(flatten)]`: it lets two structs share one field set without changing the
+configuration shape.
+
+```rust
+use cfg_rs::*;
+
+#[derive(Debug, FromConfig)]
+struct Tls {
+    cert: String,
+    key: String,
+}
+
+#[derive(Debug, FromConfig)]
+struct Server {
+    #[config(embed)]
+    tls: Tls,
+    port: u16,
+}
+
+// `cert`, `key`, and `port` are all read at the same level.
+let server: Server = from_static_map!(Server, {
+    "cert" => "/etc/cert.pem",
+    "key" => "/etc/key.pem",
+    "port" => "8443",
+});
+assert_eq!(server.tls.cert, "/etc/cert.pem");
+assert_eq!(server.port, 8443);
+```
+
+The field type must be a struct with named fields. The embed field itself cannot
+use `default`, `name`, `as_type`, `renamed_from`, `retired`, `validate`, or
+`Option<...>`; each embedded field keeps its own fallback, key name, and
+validation. Duplicate keys between the parent and an embedded type, or between
+two embedded types, fail the load before any value is read and the error names
+the key and both types. Retired keys, renamed keys, validation, and strict-mode
+read tracking keep working inside the embedded type.
 
 ### Key spelling
 

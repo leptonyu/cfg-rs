@@ -209,6 +209,28 @@ mod value_ref;
 /// load, and [`Configuration::get_predefined`] continues to return only the first
 /// error.
 ///
+/// * `#[config(embed)]` (alias `#[config(flatten)]`)
+///
+/// Parses the field type at the parent's key instead of under a child key, so
+/// the embedded type's fields sit at the same level as the parent's fields.
+/// This is the cfg-rs equivalent of `#[serde(flatten)]`.
+///
+/// ```ignore,rust
+/// #[derive(FromConfig)]
+/// struct App {
+///     #[config(embed)]
+///     tls: Tls, // `Tls`'s fields are read next to `port`, not under `tls`
+///     port: u16,
+/// }
+/// ```
+///
+/// The field type must be a struct with named fields. The embed field itself
+/// cannot use `default`, `name`, `as_type`, `renamed_from`, `retired`,
+/// `validate`, or `Option<...>`; each embedded field keeps its own fallback,
+/// key name, and rules. Duplicate keys between the parent and an embedded type,
+/// or between two embedded types, fail the load before any value is read; the
+/// error names the key and both types.
+///
 /// # Validation Attribute
 ///
 /// `#[validate(...)]` enforces constraints on parsed values. The following
@@ -304,7 +326,7 @@ pub use value_ref::RefValue;
 #[doc(hidden)]
 pub use configuration::source::cargo::Cargo;
 #[doc(hidden)]
-pub use configuration::{inline_source_config, inline_source_dispatch};
+pub use configuration::{FieldParse, inline_source_config, inline_source_dispatch};
 
 #[cfg(cfg_rs_std)]
 pub(crate) use sys::Mutex;

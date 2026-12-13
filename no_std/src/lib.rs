@@ -77,3 +77,32 @@ pub fn from_values() -> Result<AppCfg, ConfigError> {
 pub fn from_static_values() -> AppCfg {
     from_static_map!(AppCfg, { "name" => "demo", "port" => 8080u16 })
 }
+
+/// Limits embedded at the parent level.
+#[derive(Debug, FromConfig)]
+pub struct Limits {
+    /// Maximum number of open connections.
+    pub max_connections: u16,
+}
+
+/// Parent that flattens [`Limits`] into its own level.
+#[derive(Debug, FromConfig)]
+pub struct EmbeddedAppCfg {
+    /// Flattened limits.
+    #[config(embed)]
+    pub limits: Limits,
+    /// Application name, read next to the embedded keys.
+    pub name: String,
+}
+
+/// Parse a flattened configuration under `no_std`.
+///
+/// This covers the `FIELD_KEYS`/`flattened_keys` metadata and the duplicate-key
+/// check emitted for `#[config(embed)]`.
+pub fn from_embedded_values() -> Result<EmbeddedAppCfg, ConfigError> {
+    Configuration::builder()
+        .set("name", "demo")
+        .set("max_connections", 8u16)
+        .build()?
+        .get("")
+}

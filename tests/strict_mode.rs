@@ -42,6 +42,30 @@ fn config_with(pairs: &[(&str, &str)]) -> Configuration {
     builder.build().unwrap()
 }
 
+#[derive(Debug, FromConfig)]
+struct BrokenPlaceholder {
+    broken: String,
+    sibling: String,
+}
+
+#[test]
+fn a_placeholder_error_does_not_leak_the_field_key() {
+    // A malformed placeholder used to return before the field key was popped,
+    // so the next sibling was looked up as `broken.sibling` and reported as a
+    // second, bogus error.
+    let config = config_with(&[("broken", "${missing"), ("sibling", "ok")]);
+    let report = config.get_report::<BrokenPlaceholder>("");
+
+    assert!(report.value.is_none());
+    assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+    assert!(
+        report.errors[0].to_string().contains("broken"),
+        "{:?}",
+        report.errors
+    );
+    assert!(report.unknown.is_empty(), "{:?}", report.unknown);
+}
+
 #[test]
 fn option_presence_distinguishes_absent_and_invalid() {
     let absent = config_with(&[]);

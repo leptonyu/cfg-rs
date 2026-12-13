@@ -23,6 +23,7 @@ Revision history:
 | field | `name = "..."` | Implemented, renames the configuration key |
 | field | `default = ...` | Implemented, the literal serves as the runtime fallback value |
 | field | `desc = "..."` | **Parsed but never used** (`FieldInfo.desc` is a dead field) |
+| field | `embed` / `flatten` | Implemented in 1.3: parse the field type at the parent's key, see `design-embed.md` |
 | field | `sample = ...` | **Not supported**, reports `Only support default/name/desc` |
 | field | `#[validate(...)]` | Implemented (range/length/not_empty/regex/custom) |
 

@@ -36,7 +36,10 @@ use self::source::{
     SourceOption, cargo::Cargo, environment::PrefixEnvironment, register_by_ext, register_files,
 };
 
+#[macro_use]
+mod field;
 mod placeholder;
+pub use field::FieldParse;
 pub mod source;
 pub(crate) mod storage;
 pub(crate) mod strict;
@@ -64,6 +67,18 @@ pub trait FromConfig: Sized {
     #[doc(hidden)]
     fn absent_is_none() -> bool {
         false
+    }
+
+    /// Keys this type declares at its own level (renamed names, retired
+    /// aliases). `#[config(embed)]` compares them before parsing; manual impls
+    /// keep the empty default.
+    #[doc(hidden)]
+    const FIELD_KEYS: &'static [&'static str] = &[];
+
+    /// [`FIELD_KEYS`](Self::FIELD_KEYS) plus embedded types' keys, recursively.
+    #[doc(hidden)]
+    fn flattened_keys() -> impl Iterator<Item = &'static str> + Clone {
+        Self::FIELD_KEYS.iter().copied()
     }
 }
 
@@ -486,6 +501,37 @@ impl<'a> ConfigContext<'a> {
         }
     }
 
+    /// Parse one field by key, with an optional default.
+    ///
+    /// The shared entry point emitted by `#[derive(FromConfig)]` for every
+    /// field. Only the `T` in this signature is generic, so the consumer crate
+    /// monomorphizes a small trampoline per field type instead of the whole
+    /// lookup; the lookup itself is resolved by the non-generic
+    /// [`begin_field`](Self::begin_field).
+    ///
+    /// The key is pushed and the field default installed before the field type
+    /// parses, and both are unwound before this function returns, so an error
+    /// never leaves the context in a field scope.
+    ///
+    /// # Errors
+    ///
+    /// Returns the field's parse error, including a malformed placeholder
+    /// expression.
+    #[doc(hidden)]
+    pub fn parse_field<'v, T: FromConfig>(
+        &mut self,
+        partial_key: &'a str,
+        default_value: Option<ConfigValue<'v>>,
+    ) -> Result<T, ConfigError>
+    where
+        'a: 'v,
+    {
+        let mut field = self.begin_field(partial_key, default_value)?;
+        let value = T::from_config(self, field.take());
+        self.end_field(field);
+        value
+    }
+
     #[inline]
     pub(crate) fn do_parse_config<T: FromConfig, K: Into<PartialKeyIter<'a>>>(
         &mut self,
@@ -493,38 +539,15 @@ impl<'a> ConfigContext<'a> {
         default_value: Option<ConfigValue<'_>>,
         history: &mut HashSet<String>,
     ) -> Result<T, ConfigError> {
-        let mark = self.key.push(partial_key);
-        self.note_read();
-        let source_value = self.source.get_value(&self.key, self.separator_equivalence);
-        // The default is only consulted when the key is absent or explicitly
-        // empty; cloning it eagerly allocates for every configured field that
-        // declares one.
-        let uses_default =
-            default_value.is_some() && source_value.as_ref().is_none_or(ConfigValue::is_empty_str);
-        let field_default = if uses_default {
-            default_value.as_ref().map(ConfigValue::clone_static)
-        } else {
-            None
-        };
-        let value = match source_value.or(default_value) {
-            Some(ConfigValue::StrRef(s)) => match self.parse_placeholder(s, history)? {
-                (true, _) => Some(ConfigValue::StrRef(s)),
-                (false, v) => v,
-            },
-            Some(ConfigValue::Str(s)) => match self.parse_placeholder(&s, history)? {
-                (true, _) => Some(ConfigValue::Str(s)),
-                (_, v) => v,
-            },
-            #[cfg(feature = "rand")]
-            Some(ConfigValue::Rand(s)) => Some(source::random::normalize(s)),
-            v => v,
-        };
-
-        let previous_default = core::mem::replace(&mut self.default, field_default);
-        let v = T::from_config(self, value);
+        // This path is used by `parse_config`, `Vec`, maps, and placeholder
+        // recursion; it keeps the lookup inlined per type, as it has always
+        // been, so hot element parsing does not pay a second call.
+        let (mark, previous_default, value) =
+            resolve_field!(self, partial_key.into(), default_value, history);
+        let value = T::from_config(self, value);
         self.default = previous_default;
         self.key.pop(mark);
-        v
+        value
     }
 
     /// Parse partial config by partial key and default value.

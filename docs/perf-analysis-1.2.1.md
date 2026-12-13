@@ -408,3 +408,84 @@ Validation: `cargo fmt --all -- --check`, `cargo clippy --all-targets --features
 full -- -D warnings`, `deslop-please --features full`, the workspace tests with
 full and default features, the full `local_test.sh` feature matrix, the
 `no_std` fixture, and all examples pass.
+
+## Follow-up: derive codegen in 1.3.0
+
+1.3.0 moves the per-field lookup out of the derive's generic code. The derive
+used to emit `context.parse_config::<T>("field", default)` for every field. That
+function is generic, so every distinct field type monomorphized the whole lookup
+— key push, read recording, placeholder expansion, field default handling — into
+the consumer crate, on top of the field type's own parse. With many config
+structs the mechanism, not the parsing, was most of the generated code.
+
+### What changed
+
+- `ConfigContext::begin_field` and `ConfigContext::end_field` are new
+  `#[doc(hidden)]` runtime helpers. `begin_field` performs the non-generic
+  lookup (push key, record the read, resolve placeholders, apply the field
+  default, install it on the context) and returns a `FieldParse` holding the
+  resolved `ConfigValue`, the key mark, and the previous field default.
+  `end_field` restores the default and pops the key.
+- The derive now emits one `context.parse_field::<T>(key, default)` call per
+  field. `parse_field` is a thin per-type trampoline around `begin_field` +
+  `T::from_config` + `end_field`; it is the only generic piece, so the lookup is
+  compiled once instead of once per field type.
+- The struct tail is unchanged: the all-`Some` arm still constructs `Self`, and
+  `check_struct_shape` replaces the inlined shape block with a shared helper
+  whose permissive fast path is a single inlined branch.
+- `do_parse_config` (used by `parse_config`, `Vec`, maps, and placeholder
+  recursion) keeps its inlined lookup, so those hot paths are unchanged. It and
+  `begin_field` expand the same internal macro, so the two cannot drift.
+- A malformed placeholder used to return from the lookup before the field key
+  was popped, leaving the context inside a field scope. The next sibling was
+  then looked up as `parent.sibling` and reported as a second, bogus error. The
+  shared lookup now pops the key on that error; `tests/strict_mode.rs` covers it.
+
+Why the tuple tail stays: it is not the cost. Replacing
+`if let (Some(f1), .., Some(fN)) = (f1, .., fN)` with a struct literal that
+unwraps each field with `?` makes every early return drop the already-built
+fields, which is O(N²) cleanup glue: a 36-field struct grew from 17.7 KB to
+28.0 KB of release text. A precheck plus `unwrap` is neutral in release but
+doubles that struct's debug text (54.3 KB) because the unwrap paths are not
+folded at `opt-level = 0`. The all-`Some` arm is the cheapest shape.
+
+### Measurements
+
+Probe: an isolated binary (not committed) depending on the local crate with
+`--features full`, defining a 36-field struct with 34 distinct field types
+(scalars, strings, options, `Vec`, maps, durations, IP/socket types, enums,
+nested and newtype structs, defaults, a validation rule), a 13-field struct, a
+2-field struct, an empty struct, and a prefixed struct. Release profile,
+`codegen-units = 1`, no LTO. "Text" is the sum of sized `__TEXT` symbols from
+`nm`, which is stable across runs; `__TEXT` page totals are coarser.
+
+| Release text | 1.2.2 | 1.3.0 | change |
+| --- | ---: | ---: | ---: |
+| total (probe) | 510,940 | 475,420 | −7.0% |
+| `parse_config::<T>` instantiations | 34 / 68,132 | 4 / 4,844 | −93% |
+| shared `begin_field` | — | 2,248 | new |
+| `parse_field::<T>` trampolines | — | 30 / 30,368 | new |
+| 36-field struct `from_config` | 17,656 | 11,956 | −32% |
+
+| Debug text | 1.2.2 | 1.3.0 | change |
+| --- | ---: | ---: | ---: |
+| total (probe) | 933,020 | 876,124 | −6.1% |
+| `parse_config::<T>` instantiations | 87 / 102,444 | 28 / 27,980 | −73% |
+
+Debug has more instantiations in both versions because generic functions are
+monomorphized per codegen unit there; the shared lookup is emitted once.
+
+Runtime: the field state that now crosses the shared lookup (the resolved
+`ConfigValue`, the key mark, and the saved default) plus one extra call per
+field. On the measurement machine the empty-struct load was unchanged (+0.5%,
+it has no fields), and field-heavy loads measured roughly 2 ns per field, i.e.
+2–5% of a 1 µs load. The absolute times were not stable enough for a precise
+table: the same binaries moved by up to 15–20% between sessions under different
+machine load, which is larger than the effect being measured. Allocation counts
+are unchanged. Variants that inline the trampoline (one call per field)
+measured no better and duplicate the field type's parse code per field site;
+variants that inline the lookup per type lose the code-size win entirely.
+
+The trade is deliberate:
+generated code shrinks for every derive, and config loads stay in the same
+microsecond range.

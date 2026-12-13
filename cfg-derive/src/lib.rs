@@ -82,12 +82,25 @@ fn derive_config_struct(
         None => quote! {},
     };
     let struct_checks = build_struct_validate_block(&struct_info.validates, &cfg_crate_path);
+    let has_struct_checks = !struct_info.validates.is_empty();
+    let shape_check = build_struct_shape_check();
 
     if let Fields::Unnamed(fields) = &data.fields {
-        return derive_newtype_config(name, fields, &cfg_crate_path, &prefix, &struct_checks);
+        return derive_newtype_config(
+            name,
+            fields,
+            &cfg_crate_path,
+            &prefix,
+            &struct_checks,
+            has_struct_checks,
+        );
     }
 
     let fields = derive_config_fields(data)?;
+    let own_keys = declared_keys(&fields);
+    let embeds: Vec<&FieldInfo> = fields.iter().filter(|field| field.embed).collect();
+    let embed_conflicts = build_embed_conflict_checks(name, &own_keys, &embeds, &cfg_crate_path);
+    let flattened_keys = build_flattened_keys(&embeds, &cfg_crate_path);
     #[cfg(feature = "regex")]
     let regex_map = {
         use quote::ToTokens;
@@ -136,9 +149,20 @@ fn derive_config_struct(
     let retired_decl = if has_retired {
         quote! { let mut __cfg_retired_ok = true; }
     } else {
-        quote! { let __cfg_retired_ok = true; }
+        quote! {}
     };
-    let inits: Vec<TokenStream> = fields
+    // A retired key found at `error` level decides the outcome before the value
+    // is built, so a failed load does not construct and drop the struct.
+    let retired_abort = if has_retired {
+        quote! {
+            if !__cfg_retired_ok {
+                return ::core::result::Result::Err(context.reported());
+            }
+        }
+    } else {
+        quote! {}
+    };
+    let field_inits: Vec<TokenStream> = fields
         .iter()
         .map(|field| {
             let name = &field.name;
@@ -149,54 +173,193 @@ fn derive_config_struct(
             }
         })
         .collect();
+    let some_fields: Vec<TokenStream> = fields
+        .iter()
+        .filter(|field| field.retired.is_none())
+        .map(|field| {
+            let name = &field.name;
+            quote! { ::core::option::Option::Some(#name) }
+        })
+        .collect();
     let normal: Vec<&Ident> = fields
         .iter()
         .filter(|field| field.retired.is_none())
         .map(|field| &field.name)
         .collect();
-    let some_fields: Vec<TokenStream> = normal
-        .iter()
-        .map(|name| quote! { ::core::option::Option::Some(#name) })
-        .collect();
-    let shape_check = build_struct_shape_check();
-    let construction = quote! {
-        if let (#(#some_fields,)*) = (#(#normal,)*) {
-            if !__cfg_retired_ok {
-                return ::core::result::Result::Err(context.reported());
-            }
-            let __cfg_value = Self {
-                #(#inits,)*
-            };
-            let mut __cfg_struct_failed = false;
-            #struct_checks
-            if __cfg_struct_failed {
-                ::core::result::Result::Err(context.reported())
-            } else {
-                ::core::result::Result::Ok(__cfg_value)
-            }
-        } else {
-            ::core::result::Result::Err(context.reported())
-        }
+    let (failed_decl, finish) = if has_struct_checks {
+        (
+            quote! { let mut __cfg_struct_failed = false; },
+            quote! {
+                if __cfg_struct_failed {
+                    ::core::result::Result::Err(context.reported())
+                } else {
+                    ::core::result::Result::Ok(__cfg_value)
+                }
+            },
+        )
+    } else {
+        (
+            quote! {},
+            quote! { ::core::result::Result::Ok(__cfg_value) },
+        )
     };
 
     Ok(quote! {
         #[automatically_derived]
         impl #cfg_crate_path::FromConfig for #name {
+            const FIELD_KEYS: &'static [&'static str] = &[#(#own_keys),*];
+
+            #flattened_keys
+
             fn from_config(
                 context: &mut #cfg_crate_path::ConfigContext<'_>,
                 value: ::core::option::Option<#cfg_crate_path::ConfigValue<'_>>,
             ) -> ::core::result::Result<Self, #cfg_crate_path::ConfigError> {
                 #regex_cache_decl
                 #shape_check
+                #embed_conflicts
                 #(#parse_fields)*
                 #retired_decl
                 #retired_checks
-                #construction
+                if let (#(#some_fields,)*) = (#(#normal,)*) {
+                    #retired_abort
+                    let __cfg_value = Self {
+                        #(#field_inits,)*
+                    };
+                    #failed_decl
+                    #struct_checks
+                    #finish
+                } else {
+                    ::core::result::Result::Err(context.reported())
+                }
             }
         }
 
         #prefix
     })
+}
+
+/// The keys a struct declares at its own level.
+///
+/// Embedded fields contribute no key here (their own keys are flattened in by
+/// `build_embed_conflict_checks` and `build_flattened_keys`); retired fields
+/// contribute every retired alias.
+fn declared_keys(fields: &[FieldInfo]) -> Vec<LitStr> {
+    let mut keys = Vec::new();
+    for field in fields {
+        if field.embed {
+            continue;
+        }
+        match &field.retired {
+            Some(retired) => {
+                keys.extend(
+                    retired
+                        .keys
+                        .iter()
+                        .map(|key| LitStr::new(key, Span::call_site())),
+                );
+            }
+            None => keys.push(LitStr::new(&field.ren, Span::call_site())),
+        }
+    }
+    keys
+}
+
+/// Reject two fields that claim the same key at one level.
+///
+/// The check compares the parent's own keys with each embedded type's flattened
+/// keys and every pair of embedded types with each other. It runs before any
+/// value is read, so a duplicate definition never silently wins; the error
+/// names the key and both types. `FromConfig::flattened_keys` makes this
+/// allocation-free.
+fn build_embed_conflict_checks(
+    name: &Ident,
+    own_keys: &[LitStr],
+    embeds: &[&FieldInfo],
+    crate_path: &TokenStream,
+) -> TokenStream {
+    if embeds.is_empty() {
+        return quote! {};
+    }
+    let mut checks = Vec::new();
+    for field in embeds {
+        let ty = &field.ty;
+        checks.push(quote! {
+            if let ::core::option::Option::Some(__cfg_key) =
+                #crate_path::__private::duplicate_key(
+                    __CFG_OWN_KEYS.iter().copied(),
+                    <#ty as #crate_path::FromConfig>::flattened_keys(),
+                )
+            {
+                return ::core::result::Result::Err(context.embed_key_conflict(
+                    __cfg_key,
+                    stringify!(#name),
+                    stringify!(#ty),
+                ));
+            }
+        });
+    }
+    for (index, left) in embeds.iter().enumerate() {
+        for right in embeds.iter().skip(index + 1) {
+            let left_ty = &left.ty;
+            let right_ty = &right.ty;
+            checks.push(quote! {
+                if let ::core::option::Option::Some(__cfg_key) =
+                    #crate_path::__private::duplicate_key(
+                        <#left_ty as #crate_path::FromConfig>::flattened_keys(),
+                        <#right_ty as #crate_path::FromConfig>::flattened_keys(),
+                    )
+                {
+                    return ::core::result::Result::Err(context.embed_key_conflict(
+                        __cfg_key,
+                        stringify!(#left_ty),
+                        stringify!(#right_ty),
+                    ));
+                }
+            });
+        }
+    }
+    // The key sets are static per type, so the conflict scan only has to run
+    // once per process. A relaxed flag is enough: a racing thread may repeat
+    // the scan and reach the same result.
+    quote! {
+        {
+            const __CFG_OWN_KEYS: &[&str] = &[#(#own_keys),*];
+            static __CFG_EMBED_KEYS_CHECKED: ::core::sync::atomic::AtomicBool =
+                ::core::sync::atomic::AtomicBool::new(false);
+            if !__CFG_EMBED_KEYS_CHECKED
+                .load(::core::sync::atomic::Ordering::Relaxed)
+            {
+                #(#checks)*
+                __CFG_EMBED_KEYS_CHECKED.store(true, ::core::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+/// Flatten the embedded types' keys into this type's iterator.
+///
+/// Only emitted when the struct embeds another type; otherwise the trait default
+/// (this type's own `FIELD_KEYS`) is used, so structs without embeds have no
+/// extra code.
+fn build_flattened_keys(embeds: &[&FieldInfo], crate_path: &TokenStream) -> TokenStream {
+    if embeds.is_empty() {
+        return quote! {};
+    }
+    let mut iter = quote! { Self::FIELD_KEYS.iter().copied() };
+    for field in embeds {
+        let ty = &field.ty;
+        iter = quote! {
+            #iter.chain(<#ty as #crate_path::FromConfig>::flattened_keys())
+        };
+    }
+    quote! {
+        fn flattened_keys() -> impl ::core::iter::Iterator<Item = &'static str>
+            + ::core::clone::Clone
+        {
+            #iter
+        }
+    }
 }
 
 fn derive_newtype_config(
@@ -205,6 +368,7 @@ fn derive_newtype_config(
     crate_path: &TokenStream,
     prefix: &TokenStream,
     struct_checks: &TokenStream,
+    has_struct_checks: bool,
 ) -> Result<TokenStream> {
     if fields.unnamed.len() != 1 {
         return Err(Error::new_spanned(
@@ -222,6 +386,23 @@ fn derive_newtype_config(
         }
     }
     let ty = &field.ty;
+    let (failed_decl, finish) = if has_struct_checks {
+        (
+            quote! { let mut __cfg_struct_failed = false; },
+            quote! {
+                if __cfg_struct_failed {
+                    ::core::result::Result::Err(context.reported())
+                } else {
+                    ::core::result::Result::Ok(__cfg_value)
+                }
+            },
+        )
+    } else {
+        (
+            quote! {},
+            quote! { ::core::result::Result::Ok(__cfg_value) },
+        )
+    };
     Ok(quote! {
         #[automatically_derived]
         impl #crate_path::FromConfig for #name {
@@ -231,13 +412,9 @@ fn derive_newtype_config(
             ) -> ::core::result::Result<Self, #crate_path::ConfigError> {
                 let value = <#ty as #crate_path::FromConfig>::from_config(context, value)?;
                 let __cfg_value = Self(value);
-                let mut __cfg_struct_failed = false;
+                #failed_decl
                 #struct_checks
-                if __cfg_struct_failed {
-                    ::core::result::Result::Err(context.reported())
-                } else {
-                    ::core::result::Result::Ok(__cfg_value)
-                }
+                #finish
             }
         }
 
@@ -303,6 +480,11 @@ struct FieldInfo {
     validates: Vec<ValidateRule>,
     retired: Option<RetiredInfo>,
     renamed_from: Option<String>,
+    /// `#[config(embed)]`: parse the field type at the parent's key instead of
+    /// under a child key.
+    embed: bool,
+    /// `#[config(name = "...")]` was written.
+    name_attr: bool,
 }
 
 struct RetiredInfo {
@@ -334,6 +516,8 @@ fn derive_config_field(field: Field) -> Result<FieldInfo> {
         validates: vec![],
         retired: None,
         renamed_from: None,
+        embed: false,
+        name_attr: false,
     };
     derive_config_field_attr(&mut f, field.attrs)?;
     validate_field_info(&f)?;
@@ -341,6 +525,36 @@ fn derive_config_field(field: Field) -> Result<FieldInfo> {
 }
 
 fn validate_field_info(field: &FieldInfo) -> Result<()> {
+    if field.embed {
+        if field.def.is_some()
+            || field.as_type.is_some()
+            || field.renamed_from.is_some()
+            || field.retired.is_some()
+        {
+            return Err(Error::new(
+                field.name.span(),
+                "embed cannot be combined with default, as_type, renamed_from, or retired",
+            ));
+        }
+        if !field.validates.is_empty() {
+            return Err(Error::new(
+                field.name.span(),
+                "embed fields cannot use validate; put the rules inside the embedded type",
+            ));
+        }
+        if field.name_attr {
+            return Err(Error::new(
+                field.name.span(),
+                "embed fields cannot use name; the field has no key of its own",
+            ));
+        }
+        if option_inner(&field.ty).is_some() {
+            return Err(Error::new(
+                field.ty.span(),
+                "embed fields cannot be Option<...>; each embedded field keeps its own fallback",
+            ));
+        }
+    }
     if let Some(retired) = &field.retired {
         if field.renamed_from.is_some() {
             return Err(Error::new(
@@ -392,10 +606,13 @@ fn derive_config_field_attr(f: &mut FieldInfo, attrs: Vec<Attribute>) -> Result<
     for attr in attrs {
         if attr.path().is_ident("config") {
             attr.parse_nested_meta(|meta| {
-                if meta.path.is_ident("default") {
+                if meta.path.is_ident("embed") || meta.path.is_ident("flatten") {
+                    f.embed = true;
+                } else if meta.path.is_ident("default") {
                     f.def = Some(parse_lit(meta.value()?.parse::<Lit>()?));
                 } else if meta.path.is_ident("name") {
                     f.ren = parse_lit(meta.value()?.parse::<Lit>()?);
+                    f.name_attr = true;
                 } else if meta.path.is_ident("desc") {
                     f.desc = Some(parse_lit(meta.value()?.parse::<Lit>()?));
                 } else if meta.path.is_ident("retired") {
@@ -439,7 +656,7 @@ fn derive_config_field_attr(f: &mut FieldInfo, attrs: Vec<Attribute>) -> Result<
                     f.as_type = Some(ty);
                 } else {
                     return Err(meta.error(
-                        "Only support default/name/desc/as_type/retired/renamed_from/message/level",
+                        "Only support embed/flatten/default/name/desc/as_type/retired/renamed_from/message/level",
                     ));
                 }
                 Ok(())
@@ -922,6 +1139,25 @@ fn build_parse_and_validate(
 ) -> TokenStream {
     let name = &field.name;
     let ty = &field.ty;
+
+    // An embedded field is parsed at the parent's key, so its keys land on the
+    // same level as the parent's own fields. There is no key to push and no
+    // field default: each embedded field keeps its own fallback.
+    if field.embed {
+        return quote! {
+            let #name = match <#ty as #crate_path::FromConfig>::from_config(
+                context,
+                ::core::option::Option::None,
+            ) {
+                ::core::result::Result::Ok(__cfg_value) => ::core::option::Option::Some(__cfg_value),
+                ::core::result::Result::Err(__cfg_error) => {
+                    context.note_error(__cfg_error)?;
+                    ::core::option::Option::None
+                }
+            };
+        };
+    }
+
     let key = field.ren.as_str();
     let def = match &field.def {
         Some(d) => quote! {,Some(#d.into())},
@@ -940,47 +1176,62 @@ fn build_parse_and_validate(
         }
     };
 
-    let parse_call = if let Some(old) = &field.renamed_from {
+    // The key/value lookup is shared across every field type through
+    // `begin_field`/`end_field`; only the field type's own `from_config` is
+    // monomorphized. `renamed_from` keeps the generic entry point because a
+    // fallback parses a different key and needs its own type parameter.
+    let begin = if let Some(old) = &field.renamed_from {
         let old = LitStr::new(old, Span::call_site());
-        quote! { context.parse_renamed::<#ty>(#key, #old, None #def) }
+        quote! {
+            let __cfg_parsed = context.parse_renamed::<#ty>(#key, #old, None #def);
+        }
+    } else if let Some(wrap_ty) = &field.as_type {
+        quote! {
+            let __cfg_parsed = context.parse_field::<#wrap_ty>(#key #def);
+        }
     } else {
-        quote! { context.parse_config::<#ty>(#key #def) }
+        quote! {
+            let __cfg_parsed = context.parse_field::<#ty>(#key #def);
+        }
     };
 
-    match &field.as_type {
-        None => quote! {
-            let #name = match #parse_call {
-                ::core::result::Result::Ok(__cfg_value) => {
-                    #checks
-                    #finish
-                }
-                ::core::result::Result::Err(__cfg_error) => {
-                    context.note_error(__cfg_error)?;
-                    ::core::option::Option::None
-                }
-            };
-        },
-        Some(wrap_ty) => quote! {
-            let #name = match context.parse_config::<#wrap_ty>(#key #def) {
-                ::core::result::Result::Ok(__cfg_wrapped) => {
-                    let __cfg_value: #ty = {
-                        fn __cfg_unwrap<__CfgWrapper, __CfgInner>(value: __CfgWrapper) -> __CfgInner
-                        where
-                            __CfgWrapper: #crate_path::ConfigUnwrap<Inner = __CfgInner>,
-                        {
-                            <__CfgWrapper as #crate_path::ConfigUnwrap>::into_inner(value)
-                        }
-                        __cfg_unwrap::<#wrap_ty, #ty>(__cfg_wrapped)
-                    };
-                    #checks
-                    #finish
-                }
-                ::core::result::Result::Err(__cfg_error) => {
-                    context.note_error(__cfg_error)?;
-                    ::core::option::Option::None
-                }
-            };
-        },
+    let (ok_binding, ok_body) = match &field.as_type {
+        None => (
+            quote! { __cfg_value },
+            quote! {
+                #checks
+                #finish
+            },
+        ),
+        Some(wrap_ty) => (
+            quote! { __cfg_wrapped },
+            quote! {
+                let __cfg_value: #ty = {
+                    fn __cfg_unwrap<__CfgWrapper, __CfgInner>(value: __CfgWrapper) -> __CfgInner
+                    where
+                        __CfgWrapper: #crate_path::ConfigUnwrap<Inner = __CfgInner>,
+                    {
+                        <__CfgWrapper as #crate_path::ConfigUnwrap>::into_inner(value)
+                    }
+                    __cfg_unwrap::<#wrap_ty, #ty>(__cfg_wrapped)
+                };
+                #checks
+                #finish
+            },
+        ),
+    };
+
+    quote! {
+        #begin
+        let #name = match __cfg_parsed {
+            ::core::result::Result::Ok(#ok_binding) => {
+                #ok_body
+            }
+            ::core::result::Result::Err(__cfg_error) => {
+                context.note_error(__cfg_error)?;
+                ::core::option::Option::None
+            }
+        };
     }
 }
 
@@ -1335,20 +1586,7 @@ fn build_struct_validate_block(rules: &[ValidateRule], crate_path: &TokenStream)
 
 fn build_struct_shape_check() -> TokenStream {
     quote! {
-        if context.strict_shapes() {
-            if let ::core::option::Option::Some(value) = &value {
-                if !value.is_empty_str() {
-                    return ::core::result::Result::Err(
-                        context.shape_mismatch("mapping", value.type_name()),
-                    );
-                }
-            }
-            if context.has_indexed_children() {
-                return ::core::result::Result::Err(
-                    context.shape_mismatch("mapping", "sequence"),
-                );
-            }
-        }
+        context.check_struct_shape(value.as_ref())?;
     }
 }
 
@@ -1527,6 +1765,156 @@ fn parse_unwrap_crate_path(attrs: &[Attribute]) -> Result<TokenStream> {
         })?;
     }
     Ok(crate_path)
+}
+
+#[cfg(test)]
+mod codegen_tests {
+    use super::*;
+
+    #[test]
+    fn named_fields_parse_through_the_shared_getter() {
+        let input: DeriveInput = syn::parse_quote! {
+            struct App {
+                port: u16,
+                host: String,
+            }
+        };
+        let Data::Struct(data) = input.data else {
+            panic!("expected a struct");
+        };
+        let tokens = derive_config_struct(&input.ident, input.attrs, data)
+            .expect("derive output")
+            .to_string();
+        assert_eq!(tokens.matches("parse_field").count(), 2, "{}", tokens);
+        assert!(!tokens.contains("parse_config"), "{}", tokens);
+    }
+
+    fn derive_error(source: DeriveInput) -> String {
+        let Data::Struct(data) = source.data else {
+            panic!("expected a struct");
+        };
+        derive_config_struct(&source.ident, source.attrs, data)
+            .expect_err("expected a derive error")
+            .to_string()
+    }
+
+    #[test]
+    fn embed_emits_same_level_parse_and_key_metadata() {
+        let input: DeriveInput = syn::parse_quote! {
+            struct App {
+                #[config(embed)]
+                shared: Shared,
+                name: String,
+            }
+        };
+        let Data::Struct(data) = input.data else {
+            panic!("expected a struct");
+        };
+        let tokens = derive_config_struct(&input.ident, input.attrs, data)
+            .expect("derive output")
+            .to_string();
+        assert!(tokens.contains("FIELD_KEYS"), "{}", tokens);
+        assert!(tokens.contains("flattened_keys"), "{}", tokens);
+        assert!(tokens.contains("Shared"), "{}", tokens);
+        assert!(tokens.contains("embed_key_conflict"), "{}", tokens);
+        // Only the plain field goes through `parse_field`.
+        assert_eq!(tokens.matches("parse_field").count(), 1, "{}", tokens);
+    }
+
+    #[test]
+    fn embed_uses_the_configured_crate_path() {
+        let input: DeriveInput = syn::parse_quote! {
+            #[config(crate = "cfg")]
+            struct App {
+                #[config(embed)]
+                shared: Shared,
+            }
+        };
+        let Data::Struct(data) = input.data else {
+            panic!("expected a struct");
+        };
+        let tokens = derive_config_struct(&input.ident, input.attrs, data)
+            .expect("derive output")
+            .to_string();
+        assert!(
+            tokens.contains("cfg :: __private :: duplicate_key"),
+            "{}",
+            tokens
+        );
+        assert!(!tokens.contains(":: cfg_rs"), "{}", tokens);
+    }
+
+    #[test]
+    fn flatten_is_an_alias_for_embed() {
+        let input: DeriveInput = syn::parse_quote! {
+            struct App {
+                #[config(flatten)]
+                shared: Shared,
+            }
+        };
+        let Data::Struct(data) = input.data else {
+            panic!("expected a struct");
+        };
+        let tokens = derive_config_struct(&input.ident, input.attrs, data)
+            .expect("derive output")
+            .to_string();
+        assert!(tokens.contains("FIELD_KEYS"), "{}", tokens);
+        assert_eq!(tokens.matches("parse_field").count(), 0, "{}", tokens);
+    }
+
+    #[test]
+    fn embed_rejects_incompatible_attributes() {
+        let cases: &[(&str, &str)] = &[
+            ("default = 1", "embed cannot be combined"),
+            ("as_type = \"Port\"", "embed cannot be combined"),
+            ("renamed_from = \"old\"", "embed cannot be combined"),
+            ("retired = \"old\"", "embed cannot be combined"),
+            ("name = \"other\"", "embed fields cannot use name"),
+        ];
+        for (attr, expected) in cases {
+            let source: DeriveInput = parse_str(&format!(
+                "struct App {{ #[config(embed, {attr})] shared: Shared }}"
+            ))
+            .expect("input");
+            let message = derive_error(source);
+            assert!(message.contains(expected), "{}", message);
+        }
+    }
+
+    #[test]
+    fn embed_rejects_option_and_validate() {
+        let source: DeriveInput = syn::parse_quote! {
+            struct App {
+                #[config(embed)]
+                shared: Option<Shared>,
+            }
+        };
+        assert!(derive_error(source).contains("cannot be Option"));
+
+        let source: DeriveInput = syn::parse_quote! {
+            struct App {
+                #[config(embed)]
+                #[validate(custom = check)]
+                shared: Shared,
+            }
+        };
+        assert!(derive_error(source).contains("cannot use validate"));
+    }
+
+    #[test]
+    fn tuple_structs_still_parse_the_inner_type_directly() {
+        let input: DeriveInput = syn::parse_quote! {
+            struct Port(u16);
+        };
+        let Data::Struct(data) = input.data else {
+            panic!("expected a struct");
+        };
+        let tokens = derive_config_struct(&input.ident, input.attrs, data)
+            .expect("derive output")
+            .to_string();
+        assert!(tokens.contains("from_config"), "{}", tokens);
+        assert!(!tokens.contains("parse_field"), "{}", tokens);
+    }
 }
 
 #[cfg(all(test, feature = "regex"))]

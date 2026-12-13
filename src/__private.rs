@@ -36,3 +36,18 @@ pub fn lowercase_if_needed(value: &str) -> alloc::borrow::Cow<'_, str> {
 // this re-export, so callers do not need `regex` as a direct dependency.
 #[cfg(feature = "regex")]
 pub use regex;
+
+/// Find the first key produced by `left` that also appears in `right`.
+///
+/// `right` is cloned for each probe, so callers pass cheap, allocation-free
+/// iterators. Generated `#[config(embed)]` conflict checks use this to compare
+/// the parent's keys with an embedded type's keys, and two embedded types with
+/// each other.
+#[doc(hidden)]
+pub fn duplicate_key<'a>(
+    left: impl Iterator<Item = &'a str>,
+    right: impl Iterator<Item = &'a str> + Clone,
+) -> Option<&'a str> {
+    left.into_iter()
+        .find(|key| right.clone().into_iter().any(|other| other == *key))
+}

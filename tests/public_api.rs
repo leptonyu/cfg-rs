@@ -4,6 +4,8 @@
 //! path instead of the `#[config(crate = "crate")]` override, so these tests
 //! cover the code path that real users compile.
 
+#![allow(dead_code)]
+
 use std::collections::{BTreeMap, HashMap};
 
 use cfg_rs::*;
@@ -456,4 +458,229 @@ fn predefined_builder_registers_arguments_after_programmatic_values() {
 
     assert_eq!(config.get::<u16>("app.port").unwrap(), 8000);
     assert!(config.source_names().contains(&"args"));
+}
+
+// ---------------------------------------------------------------------------
+// `#[config(embed)]` / `#[config(flatten)]`
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, FromConfig, PartialEq)]
+struct EmbedShared {
+    port: u16,
+    #[config(default = "localhost")]
+    host: String,
+}
+
+#[derive(Debug, FromConfig, PartialEq)]
+struct EmbedApp {
+    #[config(embed)]
+    shared: EmbedShared,
+    name: String,
+}
+
+#[test]
+fn embed_flattens_fields_into_the_parent_level() {
+    let app: EmbedApp = from_static_map!(EmbedApp, {
+        "port" => "8080",
+        "name" => "demo",
+    });
+    assert_eq!(
+        app,
+        EmbedApp {
+            shared: EmbedShared {
+                port: 8080,
+                host: "localhost".to_string(),
+            },
+            name: "demo".to_string(),
+        }
+    );
+
+    // The old nested shape does not address the embedded fields: they no longer
+    // live under `shared`.
+    let err =
+        from_map::<EmbedApp, _, _, _>([("shared.port", "8080"), ("name", "demo")], "").unwrap_err();
+    assert!(matches!(err, ConfigError::ConfigNotFound(_)), "{err:?}");
+}
+
+#[derive(Debug, FromConfig)]
+struct EmbedFlatAlias {
+    #[config(flatten)]
+    shared: EmbedShared,
+}
+
+#[derive(Debug, FromConfig, PartialEq)]
+struct EmbedOptionalShared {
+    label: Option<String>,
+}
+
+#[derive(Debug, FromConfig, PartialEq)]
+struct EmbedOptionalApp {
+    #[config(embed)]
+    shared: EmbedOptionalShared,
+    port: u16,
+}
+
+#[test]
+fn optional_fields_inside_an_embedded_type_keep_their_own_fallback() {
+    let present: EmbedOptionalApp = from_static_map!(EmbedOptionalApp, {
+        "label" => "demo",
+        "port" => "1",
+    });
+    assert_eq!(present.shared.label.as_deref(), Some("demo"));
+
+    let absent: EmbedOptionalApp = from_static_map!(EmbedOptionalApp, { "port" => "1" });
+    assert_eq!(absent.shared.label, None);
+}
+
+#[test]
+fn flatten_is_an_alias_for_embed() {
+    let app: EmbedFlatAlias = from_static_map!(EmbedFlatAlias, { "port" => "9090" });
+    assert_eq!(app.shared.port, 9090);
+    assert_eq!(app.shared.host, "localhost");
+}
+
+#[derive(Debug, FromConfig)]
+#[allow(dead_code)]
+struct EmbedA {
+    x: u8,
+}
+
+#[derive(Debug, FromConfig)]
+#[allow(dead_code)]
+struct EmbedC {
+    x: u8,
+}
+
+#[derive(Debug, FromConfig)]
+struct EmbedConflict {
+    #[config(embed)]
+    left: EmbedA,
+    #[config(embed)]
+    right: EmbedC,
+}
+
+#[test]
+fn embed_rejects_two_embedded_types_with_the_same_key() {
+    let err = from_map::<EmbedConflict, _, _, _>([("x", "1")], "").unwrap_err();
+    match err {
+        ConfigError::ConfigParseError(_, message) => {
+            assert!(message.contains('x'), "{message}");
+            assert!(
+                message.contains("EmbedA") && message.contains("EmbedC"),
+                "{message}"
+            );
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[derive(Debug, FromConfig)]
+struct EmbedParentConflict {
+    x: u8,
+    #[config(embed)]
+    shared: EmbedA,
+}
+
+#[test]
+fn embed_rejects_a_key_shared_with_a_parent_field() {
+    let err = from_map::<EmbedParentConflict, _, _, _>([("x", "1")], "").unwrap_err();
+    match err {
+        ConfigError::ConfigParseError(_, message) => {
+            assert!(message.contains('x'), "{message}");
+            assert!(
+                message.contains("EmbedParentConflict") && message.contains("EmbedA"),
+                "{message}"
+            );
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[derive(Debug, FromConfig)]
+struct EmbedDeep {
+    z: u8,
+}
+
+#[derive(Debug, FromConfig)]
+struct EmbedMiddle {
+    #[config(embed)]
+    deep: EmbedDeep,
+    y: u8,
+}
+
+#[derive(Debug, FromConfig)]
+struct EmbedTop {
+    #[config(embed)]
+    middle: EmbedMiddle,
+    z: u8,
+}
+
+#[test]
+fn embed_rejects_a_key_shared_with_a_nested_embed() {
+    // The conflict is between `EmbedTop::z` and `EmbedDeep::z`, which reaches
+    // the top level through two levels of embedding.
+    let err = from_map::<EmbedTop, _, _, _>([("y", "1"), ("z", "2")], "").unwrap_err();
+    match err {
+        ConfigError::ConfigParseError(_, message) => {
+            assert!(message.contains('z'), "{message}");
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[derive(Debug, FromConfig)]
+struct EmbedNested {
+    #[config(embed)]
+    middle: EmbedMiddle,
+    x: u8,
+}
+
+#[test]
+fn embed_supports_recursive_flattening() {
+    let value: EmbedNested = from_static_map!(EmbedNested, { "z" => "1", "y" => "2", "x" => "3" });
+    assert_eq!(value.middle.deep.z, 1);
+    assert_eq!(value.middle.y, 2);
+    assert_eq!(value.x, 3);
+}
+
+#[derive(Debug, FromConfig)]
+struct EmbedRetired {
+    #[config(retired = "old_port")]
+    _old_port: (),
+    port: u16,
+}
+
+#[derive(Debug, FromConfig)]
+struct EmbedRetiredApp {
+    #[config(embed)]
+    shared: EmbedRetired,
+}
+
+#[test]
+fn retired_keys_inside_an_embedded_type_still_report() {
+    let err =
+        from_map::<EmbedRetiredApp, _, _, _>([("old_port", "1"), ("port", "2")], "").unwrap_err();
+    match err {
+        ConfigError::ConfigParseError(key, message) => {
+            assert_eq!(key, "old_port");
+            assert!(message.contains("removed key"), "{message}");
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[test]
+fn embedded_keys_are_read_and_unknown_keys_still_denied_under_strict() {
+    let config = Configuration::builder()
+        .set("port", "8080")
+        .set("name", "demo")
+        .set("typo", "x")
+        .strict(Strict::default())
+        .build()
+        .unwrap();
+
+    let report = config.get_report::<EmbedApp>("");
+    assert!(report.value.is_some(), "{report:?}");
+    assert_eq!(report.unknown.len(), 1, "{:?}", report.unknown);
+    assert_eq!(report.unknown[0].path, "typo");
 }
