@@ -45,9 +45,8 @@ pub use regex;
 /// each other.
 #[doc(hidden)]
 pub fn duplicate_key<'a>(
-    left: impl Iterator<Item = &'a str>,
+    mut left: impl Iterator<Item = &'a str>,
     right: impl Iterator<Item = &'a str> + Clone,
 ) -> Option<&'a str> {
-    left.into_iter()
-        .find(|key| right.clone().into_iter().any(|other| other == *key))
+    left.find(|key| right.clone().any(|other| other == *key))
 }
