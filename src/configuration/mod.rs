@@ -38,6 +38,7 @@ use self::source::{
 
 #[macro_use]
 mod field;
+pub(crate) mod patch;
 mod placeholder;
 pub use field::FieldParse;
 pub mod source;
@@ -79,6 +80,10 @@ pub trait FromConfig: Sized {
     #[doc(hidden)]
     fn flattened_keys() -> impl Iterator<Item = &'static str> + Clone {
         Self::FIELD_KEYS.iter().copied()
+    }
+    #[doc(hidden)]
+    fn patch_deep(_path: &str) -> bool {
+        false
     }
 }
 

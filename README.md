@@ -79,6 +79,7 @@ value.
 | `#[config(retired = "old")]` | Report a removed key (or a list of keys) |
 | `#[config(renamed_from = "old.key")]` | Read an old absolute key and warn |
 | `#[config(embed)]` | Parse the field type at the parent's key (flatten its fields) |
+| `#[config(merge = "deep")]` | Merge this field field by field instead of replacing it |
 | `#[validate(...)]` | Reject invalid values after parsing |
 
 ### Defaults, renames and placeholders
@@ -388,6 +389,41 @@ Strict mode is a per-load guarantee, not a substitute for environment-dependent
 checks that only the consumer can make. See
 `docs/cfg-rs-strict-validation-design.md` for the full contract and the known
 limitations.
+
+## Layered patches
+
+`Configuration::get_patch::<T>(key)` reads only the keys a layer wrote. It does
+not apply field defaults, so a missing field stays missing when patches are
+merged. Merge higher layers with `ConfigPatch::merge` and call `materialize`
+once to apply defaults, validation, and strict checks.
+
+```rust
+use cfg_rs::*;
+
+#[derive(Debug, FromConfig)]
+struct Service {
+    #[config(default = "localhost")]
+    host: String,
+    #[config(default = 8080)]
+    port: u16,
+}
+
+let low = Configuration::builder().set("host", "127.0.0.1").build().unwrap();
+let high = Configuration::builder().set("port", "9000").build().unwrap();
+let base: ConfigPatch<Service> = low.get_patch("").unwrap();
+let over: ConfigPatch<Service> = high.get_patch("").unwrap();
+let service = base.merge(over).materialize().unwrap();
+assert_eq!(service.host, "127.0.0.1");
+assert_eq!(service.port, 9000);
+```
+
+A field in the overlay replaces the current field by default. Mark a struct
+field `#[config(merge = "deep")]` to merge its fields recursively; fields not
+marked deep, including lists and maps, are replaced as a whole. An explicitly
+written empty section or list is preserved, so it clears the lower value.
+`get_patch` requires the path to exist; `ConfigPatch::empty()` is a no-op base.
+Use `materialize_report` for all parse, validation, and unknown-key findings;
+`materialize` returns the first error.
 
 ## Command-line arguments
 

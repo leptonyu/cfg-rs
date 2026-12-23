@@ -77,7 +77,9 @@ Windows, so changes must keep `rust-version` honest.
 
 ## Style
 
-- Public items need doc comments and at least one usage example; see
+- This is a public library, so the `no-comments` rule does not apply here. Do
+  not strip comments or rustdoc to satisfy it.
+- Public items need rustdoc comments and at least one usage example; see
   `CONTRIBUTING.md`.
 - Behavior changes must be reflected in `README.md`.
 - Keep the tree clean for `cargo clippy --all-targets --features full -- -D warnings`,

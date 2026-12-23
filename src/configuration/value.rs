@@ -218,6 +218,10 @@ fn is_empty_value_error(error: &ConfigError, key: &str) -> bool {
 }
 
 impl<V: FromConfig> FromConfig for Option<V> {
+    fn patch_deep(path: &str) -> bool {
+        V::patch_deep(path)
+    }
+
     fn from_config(
         context: &mut ConfigContext<'_>,
         value: Option<ConfigValue<'_>>,

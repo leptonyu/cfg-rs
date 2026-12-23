@@ -31,6 +31,8 @@ use quote::{
     quote,
 };
 use std::collections::BTreeMap;
+mod patch;
+use patch::build_patch_deep;
 use syn::meta::ParseNestedMeta;
 use syn::parse::ParseStream;
 use syn::spanned::Spanned;
@@ -101,6 +103,7 @@ fn derive_config_struct(
     let embeds: Vec<&FieldInfo> = fields.iter().filter(|field| field.embed).collect();
     let embed_conflicts = build_embed_conflict_checks(name, &own_keys, &embeds, &cfg_crate_path);
     let flattened_keys = build_flattened_keys(&embeds, &cfg_crate_path);
+    let patch_deep = build_patch_deep(&fields, &cfg_crate_path);
     #[cfg(feature = "regex")]
     let regex_map = {
         use quote::ToTokens;
@@ -210,6 +213,7 @@ fn derive_config_struct(
             const FIELD_KEYS: &'static [&'static str] = &[#(#own_keys),*];
 
             #flattened_keys
+            #patch_deep
 
             fn from_config(
                 context: &mut #cfg_crate_path::ConfigContext<'_>,
@@ -406,6 +410,10 @@ fn derive_newtype_config(
     Ok(quote! {
         #[automatically_derived]
         impl #crate_path::FromConfig for #name {
+            fn patch_deep(path: &str) -> bool {
+                <#ty as #crate_path::FromConfig>::patch_deep(path)
+            }
+
             fn from_config(
                 context: &mut #crate_path::ConfigContext<'_>,
                 value: ::core::option::Option<#crate_path::ConfigValue<'_>>,
@@ -483,6 +491,8 @@ struct FieldInfo {
     /// `#[config(embed)]`: parse the field type at the parent's key instead of
     /// under a child key.
     embed: bool,
+    /// `#[config(merge = "deep")]`: a patch merges this field recursively.
+    deep_merge: bool,
     /// `#[config(name = "...")]` was written.
     name_attr: bool,
 }
@@ -517,6 +527,7 @@ fn derive_config_field(field: Field) -> Result<FieldInfo> {
         retired: None,
         renamed_from: None,
         embed: false,
+        deep_merge: false,
         name_attr: false,
     };
     derive_config_field_attr(&mut f, field.attrs)?;
@@ -530,10 +541,11 @@ fn validate_field_info(field: &FieldInfo) -> Result<()> {
             || field.as_type.is_some()
             || field.renamed_from.is_some()
             || field.retired.is_some()
+            || field.deep_merge
         {
             return Err(Error::new(
                 field.name.span(),
-                "embed cannot be combined with default, as_type, renamed_from, or retired",
+                "embed cannot be combined with default, as_type, renamed_from, retired, or merge",
             ));
         }
         if !field.validates.is_empty() {
@@ -566,6 +578,12 @@ fn validate_field_info(field: &FieldInfo) -> Result<()> {
             return Err(Error::new(
                 field.name.span(),
                 "retired fields cannot use default, as_type, or validate attributes",
+            ));
+        }
+        if field.deep_merge {
+            return Err(Error::new(
+                field.name.span(),
+                "retired fields cannot use the merge attribute",
             ));
         }
         if !matches!(&field.ty, Type::Tuple(tuple) if tuple.elems.is_empty()) {
@@ -654,9 +672,21 @@ fn derive_config_field_attr(f: &mut FieldInfo, attrs: Vec<Attribute>) -> Result<
                         )
                     })?;
                     f.as_type = Some(ty);
+                } else if meta.path.is_ident("merge") {
+                    let lit: LitStr = meta.value()?.parse()?;
+                    match lit.value().as_str() {
+                        "replace" => f.deep_merge = false,
+                        "deep" => f.deep_merge = true,
+                        _ => {
+                            return Err(Error::new(
+                                lit.span(),
+                                "merge must be \"replace\" or \"deep\"",
+                            ));
+                        }
+                    }
                 } else {
                     return Err(meta.error(
-                        "Only support embed/flatten/default/name/desc/as_type/retired/renamed_from/message/level",
+                        "Only support embed/flatten/default/name/desc/as_type/merge/retired/renamed_from/message/level",
                     ));
                 }
                 Ok(())

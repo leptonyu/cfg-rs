@@ -18,6 +18,7 @@ pub(crate) struct HashValue {
     pub(crate) sub_int: Option<usize>,
     pub(crate) value: Option<ConfigValue<'static>>,
     pub(crate) origin: Option<u32>,
+    pub(crate) written: bool,
 }
 
 /// Config source builder.
@@ -38,11 +39,13 @@ impl HashValue {
             sub_int: None,
             value: None,
             origin: None,
+            written: false,
         }
     }
 
     #[inline]
     pub(crate) fn push_val<V: Into<ConfigValue<'static>>>(&mut self, val: V, origin: Option<u32>) {
+        self.written = true;
         if self.value.is_none() {
             self.value = Some(val.into());
             self.origin = origin;
@@ -182,11 +185,31 @@ impl ConfigSourceBuilder<'_> {
         self.pop();
     }
 
+    /// Mark a key as written without giving it a value.
+    ///
+    /// Used when a cached HashSource is reloaded: an empty container leaves only
+    /// this marker.
+    pub(crate) fn mark_str(&mut self, key: &str) {
+        self.push(key);
+        let curr = self.curr();
+        self.map.entry(curr).or_insert_with(HashValue::new).written = true;
+        self.pop();
+    }
+
+    fn mark_current(&mut self) {
+        let curr = self.curr();
+        if curr.is_empty() {
+            return;
+        }
+        self.map.entry(curr).or_insert_with(HashValue::new).written = true;
+    }
+
     /// Insert map into source.
     pub fn insert_map<I: IntoIterator<Item = (K, V)>, K: Borrow<str>, V: ConfigSourceAdaptor>(
         &mut self,
         iter: I,
     ) -> Result<(), ConfigError> {
+        self.mark_current();
         for (k, v) in iter {
             self.push(k.borrow());
             let x = v.convert_source(self);
@@ -201,6 +224,7 @@ impl ConfigSourceBuilder<'_> {
         &mut self,
         iter: I,
     ) -> Result<(), ConfigError> {
+        self.mark_current();
         for (i, s) in iter.into_iter().enumerate() {
             self.push(i);
             let x = s.convert_source(self);

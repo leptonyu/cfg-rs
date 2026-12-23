@@ -310,6 +310,7 @@ pub use configuration::value::{ByteSize, ConfigFromStr, ConfigValue, FromStringV
 #[deprecated(since = "1.2.0", note = "renamed to `ConfigFromStr`")]
 pub type FromStrHolder<V> = ConfigFromStr<V>;
 
+pub use configuration::patch::ConfigPatch;
 pub use configuration::strict::{
     ConfigIssue, ConfigReport, IssueSink, Origin, Severity, SourceKind, Strict, UnknownKey,
 };

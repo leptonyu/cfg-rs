@@ -2,8 +2,9 @@
 use alloc::{
     borrow::{Cow, ToOwned},
     boxed::Box,
+    collections::{BTreeMap, BTreeSet},
     format,
-    string::String,
+    string::{String, ToString},
     vec::Vec,
 };
 use core::borrow::Borrow;
@@ -46,6 +47,8 @@ impl ConfigSource for HashSource {
         for (k, v) in &self.value {
             if let Some(v) = &v.value {
                 builder.set_str(k, v.clone_static());
+            } else if v.written {
+                builder.mark_str(k);
             }
         }
         Ok(())
@@ -377,6 +380,57 @@ impl HashSource {
         self.random = true;
     }
 
+    /// The explicitly written subtree used to build a configuration patch.
+    pub(crate) fn patch_entries(
+        &self,
+        key: &str,
+        separators: bool,
+    ) -> Result<BTreeMap<String, ConfigValue<'static>>, ConfigError> {
+        let resolved = self.resolve(key, separators);
+        if resolved.is_none() && !key.is_empty() {
+            return Err(ConfigError::ConfigNotFound(key.to_string()));
+        }
+        let prefix = resolved.as_deref().unwrap_or("");
+        let mut entries = BTreeMap::new();
+        let mut declared = BTreeSet::new();
+        for (path, value) in &self.value {
+            let Some(relative) = patch_relative_path(path, prefix) else {
+                continue;
+            };
+            if let Some(value) = &value.value {
+                entries.insert(relative.to_string(), value.clone_static());
+            }
+            if value.written {
+                declared.insert(relative.to_string());
+            }
+            for child in &value.sub_str {
+                declared.insert(patch_child_path(relative, child));
+            }
+            if let Some(max) = value.sub_int {
+                for index in 0..=max {
+                    declared.insert(patch_index_path(relative, index));
+                }
+            }
+        }
+        for path in &declared {
+            if entries.contains_key(path) {
+                continue;
+            }
+            let has_child = entries.keys().any(|leaf| {
+                leaf.starts_with(path.as_str())
+                    && (leaf.as_bytes().get(path.len()) == Some(&b'.')
+                        || leaf.as_bytes().get(path.len()) == Some(&b'['))
+            });
+            if !has_child {
+                entries.insert(path.clone(), ConfigValue::Str(String::new()));
+            }
+        }
+        if entries.is_empty() && !key.is_empty() {
+            entries.insert(String::new(), ConfigValue::Str(String::new()));
+        }
+        Ok(entries)
+    }
+
     /// Leaf-value snapshot for refreshing a merged source.
     pub(crate) fn snapshot(&self) -> SnapshotSource {
         let values = self
@@ -425,6 +479,7 @@ impl HashSource {
                 value.origin = origin;
             }
             if let Some(existing) = self.value.get_mut(&key) {
+                existing.written |= value.written;
                 if existing.value.is_none() {
                     existing.value = value.value.take();
                     existing.origin = value.origin;
@@ -438,6 +493,39 @@ impl HashSource {
                 self.value.insert(key, value);
             }
         }
+    }
+}
+
+fn patch_relative_path<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
+    if prefix.is_empty() {
+        return Some(path);
+    }
+    if path == prefix {
+        return Some("");
+    }
+    let rest = path.strip_prefix(prefix)?;
+    if let Some(rest) = rest.strip_prefix('.') {
+        return Some(rest);
+    }
+    if rest.starts_with('[') {
+        return Some(rest);
+    }
+    None
+}
+
+fn patch_child_path(parent: &str, child: &str) -> String {
+    if parent.is_empty() {
+        child.to_string()
+    } else {
+        format!("{parent}.{child}")
+    }
+}
+
+fn patch_index_path(parent: &str, index: usize) -> String {
+    if parent.is_empty() {
+        format!("[{index}]")
+    } else {
+        format!("{parent}[{index}]")
     }
 }
 
